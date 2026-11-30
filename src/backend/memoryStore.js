@@ -10,84 +10,188 @@ function base64ToUint8Array(base64) {
   return bytes;
 }
 
-const now = new Date();
-const curYear = now.getFullYear();
-const curMonth = now.getMonth();
-const prevMonth1 = new Date(curYear, curMonth - 1, 5, 10, 15, 0);
-const prevMonth2 = new Date(curYear, curMonth - 2, 4, 14, 30, 0);
-const curMonthDate1 = new Date(curYear, curMonth, 2, 9, 20, 0);
-const curMonthDate2 = new Date(curYear, curMonth, 3, 11, 45, 0);
+let cachedMemoryState = null;
 
-const seededPedidos = [
-  {
-    id: makeOrderId(prevMonth2),
-    dataIso: prevMonth2.toISOString(),
-    dataDisplay: formatDateTimeBr(prevMonth2),
-    setor: 'SETOR 01',
-    gestor: 'CARLOS SILVA',
-    status: 'APROVADO',
-    motivo: 'Suprimentos Mensais de Escritório e Copa',
-    obsAdmin: 'Aprovado integralmente conforme orçamento mensal.',
-    obsGestor: '',
-    recebimentos: { PACOTE_KALUNGA_COMERCIO_E_INDUSTRIA_PC_104: true },
-    linksNf: {},
-    reqTotvs: 'REQ-88412'
-  },
-  {
-    id: makeOrderId(prevMonth1),
-    dataIso: prevMonth1.toISOString(),
-    dataDisplay: formatDateTimeBr(prevMonth1),
-    setor: 'SETOR 02',
-    gestor: 'MARIANA SOUZA',
-    status: 'REPROVADO',
-    motivo: 'Solicitação Extra de Periféricos',
-    obsAdmin: 'Fora da janela padrão; consolidar na próxima requisição mensal.',
-    obsGestor: 'Necessidade emergencial para nova estação.',
-    recebimentos: {},
-    linksNf: {},
-    reqTotvs: ''
-  },
-  {
-    id: makeOrderId(curMonthDate1),
-    dataIso: curMonthDate1.toISOString(),
-    dataDisplay: formatDateTimeBr(curMonthDate1),
-    setor: 'SETOR 01',
-    gestor: 'CARLOS SILVA',
-    status: 'APROVADO',
-    motivo: 'Compra Mensal Operacional',
-    obsAdmin: 'Liberado para faturamento no TOTVS.',
-    obsGestor: 'Aumento de papel A4 devido a auditoria interna.',
-    recebimentos: {},
-    linksNf: {},
-    reqTotvs: 'REQ-90125'
-  },
-  {
-    id: makeOrderId(curMonthDate2),
-    dataIso: curMonthDate2.toISOString(),
-    dataDisplay: formatDateTimeBr(curMonthDate2),
-    setor: 'SETOR 03',
-    gestor: 'FERNANDO LIMA',
-    status: 'PENDENTE',
-    motivo: 'Reposição de Estoque Limpeza e Copa',
-    obsAdmin: '',
-    obsGestor: '',
-    recebimentos: {},
-    linksNf: {},
-    reqTotvs: ''
+function createInitialState() {
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth();
+  const prevMonth1 = new Date(curYear, curMonth - 1, 5, 10, 15, 0);
+  const prevMonth2 = new Date(curYear, curMonth - 2, 4, 14, 30, 0);
+  const curMonthDate1 = new Date(curYear, curMonth, 2, 9, 20, 0);
+  const curMonthDate2 = new Date(curYear, curMonth, 3, 11, 45, 0);
+
+  const seededPedidos = [
+    {
+      id: makeOrderId(prevMonth2),
+      dataIso: prevMonth2.toISOString(),
+      dataDisplay: formatDateTimeBr(prevMonth2),
+      setor: 'SETOR 01',
+      gestor: 'CARLOS SILVA',
+      status: 'APROVADO',
+      motivo: 'Suprimentos Mensais de Escritório e Copa',
+      obsAdmin: 'Aprovado integralmente conforme orçamento mensal.',
+      obsGestor: '',
+      recebimentos: { PACOTE_KALUNGA_COMERCIO_E_INDUSTRIA_PC_104: true },
+      linksNf: {},
+      reqTotvs: 'REQ-88412'
+    },
+    {
+      id: makeOrderId(prevMonth1),
+      dataIso: prevMonth1.toISOString(),
+      dataDisplay: formatDateTimeBr(prevMonth1),
+      setor: 'SETOR 02',
+      gestor: 'MARIANA SOUZA',
+      status: 'REPROVADO',
+      motivo: 'Solicitação Extra de Periféricos',
+      obsAdmin: 'Fora da janela padrão; consolidar na próxima requisição mensal.',
+      obsGestor: 'Necessidade emergencial para nova estação.',
+      recebimentos: {},
+      linksNf: {},
+      reqTotvs: ''
+    },
+    {
+      id: makeOrderId(curMonthDate1),
+      dataIso: curMonthDate1.toISOString(),
+      dataDisplay: formatDateTimeBr(curMonthDate1),
+      setor: 'SETOR 01',
+      gestor: 'CARLOS SILVA',
+      status: 'APROVADO',
+      motivo: 'Compra Mensal Operacional',
+      obsAdmin: 'Liberado para faturamento no TOTVS.',
+      obsGestor: 'Aumento de papel A4 devido a auditoria interna.',
+      recebimentos: {},
+      linksNf: {},
+      reqTotvs: 'REQ-90125'
+    },
+    {
+      id: makeOrderId(curMonthDate2),
+      dataIso: curMonthDate2.toISOString(),
+      dataDisplay: formatDateTimeBr(curMonthDate2),
+      setor: 'SETOR 03',
+      gestor: 'FERNANDO LIMA',
+      status: 'PENDENTE',
+      motivo: 'Reposição de Estoque Limpeza e Copa',
+      obsAdmin: '',
+      obsGestor: '',
+      recebimentos: {},
+      linksNf: {},
+      reqTotvs: ''
+    }
+  ];
+
+  const seededItens = [
+    { idPedido: seededPedidos[0].id, id_produto: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)', qtde: 4, link: '' },
+    { idPedido: seededPedidos[0].id, id_produto: 'CAFE TORRADO E MOIDO 500G', qtde: 10, link: '' },
+    { idPedido: seededPedidos[1].id, id_produto: 'TONER IMPRESSORA LASERJET', qtde: 2, link: '' },
+    { idPedido: seededPedidos[2].id, id_produto: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)', qtde: 6, link: '' },
+    { idPedido: seededPedidos[2].id, id_produto: 'CANETA ESFEROGRAFICA AZUL', qtde: 3, link: '' },
+    { idPedido: seededPedidos[2].id, id_produto: 'COPO DESCARTAVEL 200ML', qtde: 15, link: '' },
+    { idPedido: seededPedidos[3].id, id_produto: 'ALCOOL EM GEL 70% 500ML', qtde: 12, link: '' },
+    { idPedido: seededPedidos[3].id, id_produto: 'DETERGENTE NEUTRO 500ML', qtde: 20, link: '' },
+    { idPedido: seededPedidos[3].id, id_produto: 'SACO DE LIXO 100L REFORCADO', qtde: 8, link: '' }
+  ];
+
+  const seededTotvsRows = [
+    ['SOLICITANTE', 'DATA', 'SETOR', 'TIPO', '', '', '', '', '', 'REQ', '', '', '', 'PEDIDO', 'ITEM', '', '', 'FORNECEDOR', '', '', '', '', '', '', 'PREVISAO', '', 'STATUS'],
+    makeTotvsRow({
+      solicitante: 'CARLOS SILVA',
+      data: formatDateBr(prevMonth2),
+      setor: 'SETOR 01',
+      tipo: 'MENSAL',
+      req: 'REQ-88412',
+      pedido: 'PC-10452',
+      item: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)',
+      fornecedor: 'KALUNGA COMERCIO E INDUSTRIA',
+      previsao: formatDateBr(new Date(curYear, curMonth - 2, 15)),
+      status: 'ENTREGUE'
+    }),
+    makeTotvsRow({
+      solicitante: 'CARLOS SILVA',
+      data: formatDateBr(prevMonth2),
+      setor: 'SETOR 01',
+      tipo: 'MENSAL',
+      req: 'REQ-88412',
+      pedido: 'PC-10452',
+      item: 'CAFE TORRADO E MOIDO 500G',
+      fornecedor: 'KALUNGA COMERCIO E INDUSTRIA',
+      previsao: formatDateBr(new Date(curYear, curMonth - 2, 15)),
+      status: 'ENTREGUE'
+    }),
+    makeTotvsRow({
+      solicitante: 'CARLOS SILVA',
+      data: formatDateBr(curMonthDate1),
+      setor: 'SETOR 01',
+      tipo: 'MENSAL',
+      req: 'REQ-90125',
+      pedido: 'PC-20911',
+      item: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)',
+      fornecedor: 'GIMBA SUPRIMENTOS CORPORATIVOS',
+      previsao: formatDateBr(new Date(curYear, curMonth, 12)),
+      status: 'ENTREGUE'
+    }),
+    makeTotvsRow({
+      solicitante: 'CARLOS SILVA',
+      data: formatDateBr(curMonthDate1),
+      setor: 'SETOR 01',
+      tipo: 'MENSAL',
+      req: 'REQ-90125',
+      pedido: 'PC-20911',
+      item: 'CANETA ESFEROGRAFICA AZUL',
+      fornecedor: 'GIMBA SUPRIMENTOS CORPORATIVOS',
+      previsao: formatDateBr(new Date(curYear, curMonth, 12)),
+      status: 'ENTREGUE'
+    }),
+    makeTotvsRow({
+      solicitante: 'CARLOS SILVA',
+      data: formatDateBr(curMonthDate1),
+      setor: 'SETOR 01',
+      tipo: 'MENSAL',
+      req: 'REQ-90125',
+      pedido: 'PC-20914',
+      item: 'COPO DESCARTAVEL 200ML',
+      fornecedor: 'CASA LIMPA DISTRIBUIDORA',
+      previsao: formatDateBr(new Date(curYear, curMonth, 18)),
+      status: 'EM ABERTO'
+    })
+  ];
+
+  const notifDate = new Date(curYear, curMonth, 1, 8, 30, 0);
+
+  return {
+    config: {
+      AUTO_MODE: 'false',
+      MANUAL_START: '',
+      MANUAL_END: '',
+      ADMIN_HASH: ''
+    },
+    pedidos: seededPedidos,
+    itens: seededItens,
+    totvsRows: seededTotvsRows,
+    notificacoes: [
+      {
+        rowIndex: 2,
+        id: 'MSG-1',
+        dataIso: notifDate.toISOString(),
+        dataDisplay: formatDateTimeBr(notifDate),
+        remetente: 'ADMINISTRADOR',
+        destinatario: 'TODOS',
+        mensagem: 'Janela de compras mensal aberta! Enviem suas requisições com justificativa caso haja aumento de consumo.',
+        lidaPor: [],
+        tipo: 'AVISO',
+        apagadaPor: []
+      }
+    ],
+    nfFiles: new Map()
+  };
+}
+
+function getMemoryState() {
+  if (!cachedMemoryState) {
+    cachedMemoryState = createInitialState();
   }
-];
-
-const seededItens = [
-  { idPedido: seededPedidos[0].id, id_produto: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)', qtde: 4, link: '' },
-  { idPedido: seededPedidos[0].id, id_produto: 'CAFE TORRADO E MOIDO 500G', qtde: 10, link: '' },
-  { idPedido: seededPedidos[1].id, id_produto: 'TONER IMPRESSORA LASERJET', qtde: 2, link: '' },
-  { idPedido: seededPedidos[2].id, id_produto: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)', qtde: 6, link: '' },
-  { idPedido: seededPedidos[2].id, id_produto: 'CANETA ESFEROGRAFICA AZUL', qtde: 3, link: '' },
-  { idPedido: seededPedidos[2].id, id_produto: 'COPO DESCARTAVEL 200ML', qtde: 15, link: '' },
-  { idPedido: seededPedidos[3].id, id_produto: 'ALCOOL EM GEL 70% 500ML', qtde: 12, link: '' },
-  { idPedido: seededPedidos[3].id, id_produto: 'DETERGENTE NEUTRO 500ML', qtde: 20, link: '' },
-  { idPedido: seededPedidos[3].id, id_produto: 'SACO DE LIXO 100L REFORCADO', qtde: 8, link: '' }
-];
+  return cachedMemoryState;
+}
 
 const CATALOGO = [
   ['PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)', 'CX', 'CX'],
@@ -119,98 +223,8 @@ function makeTotvsRow({ solicitante, data, setor, tipo, req, pedido, item, forne
   return row;
 }
 
-const seededTotvsRows = [
-  ['SOLICITANTE', 'DATA', 'SETOR', 'TIPO', '', '', '', '', '', 'REQ', '', '', '', 'PEDIDO', 'ITEM', '', '', 'FORNECEDOR', '', '', '', '', '', '', 'PREVISAO', '', 'STATUS'],
-  makeTotvsRow({
-    solicitante: 'CARLOS SILVA',
-    data: formatDateBr(prevMonth2),
-    setor: 'SETOR 01',
-    tipo: 'MENSAL',
-    req: 'REQ-88412',
-    pedido: 'PC-10452',
-    item: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)',
-    fornecedor: 'KALUNGA COMERCIO E INDUSTRIA',
-    previsao: formatDateBr(new Date(curYear, curMonth - 2, 15)),
-    status: 'ENTREGUE'
-  }),
-  makeTotvsRow({
-    solicitante: 'CARLOS SILVA',
-    data: formatDateBr(prevMonth2),
-    setor: 'SETOR 01',
-    tipo: 'MENSAL',
-    req: 'REQ-88412',
-    pedido: 'PC-10452',
-    item: 'CAFE TORRADO E MOIDO 500G',
-    fornecedor: 'KALUNGA COMERCIO E INDUSTRIA',
-    previsao: formatDateBr(new Date(curYear, curMonth - 2, 15)),
-    status: 'ENTREGUE'
-  }),
-  makeTotvsRow({
-    solicitante: 'CARLOS SILVA',
-    data: formatDateBr(curMonthDate1),
-    setor: 'SETOR 01',
-    tipo: 'MENSAL',
-    req: 'REQ-90125',
-    pedido: 'PC-20911',
-    item: 'PAPEL A4 SULFITE 75G (CX C/ 10 RESMAS)',
-    fornecedor: 'GIMBA SUPRIMENTOS CORPORATIVOS',
-    previsao: formatDateBr(new Date(curYear, curMonth, 12)),
-    status: 'ENTREGUE'
-  }),
-  makeTotvsRow({
-    solicitante: 'CARLOS SILVA',
-    data: formatDateBr(curMonthDate1),
-    setor: 'SETOR 01',
-    tipo: 'MENSAL',
-    req: 'REQ-90125',
-    pedido: 'PC-20911',
-    item: 'CANETA ESFEROGRAFICA AZUL',
-    fornecedor: 'GIMBA SUPRIMENTOS CORPORATIVOS',
-    previsao: formatDateBr(new Date(curYear, curMonth, 12)),
-    status: 'ENTREGUE'
-  }),
-  makeTotvsRow({
-    solicitante: 'CARLOS SILVA',
-    data: formatDateBr(curMonthDate1),
-    setor: 'SETOR 01',
-    tipo: 'MENSAL',
-    req: 'REQ-90125',
-    pedido: 'PC-20914',
-    item: 'COPO DESCARTAVEL 200ML',
-    fornecedor: 'CASA LIMPA DISTRIBUIDORA',
-    previsao: formatDateBr(new Date(curYear, curMonth, 18)),
-    status: 'EM ABERTO'
-  })
-];
-
-const state = {
-  config: {
-    AUTO_MODE: 'false',
-    MANUAL_START: '',
-    MANUAL_END: '',
-    ADMIN_HASH: ''
-  },
-  pedidos: seededPedidos,
-  itens: seededItens,
-  totvsRows: seededTotvsRows,
-  notificacoes: [
-    {
-      rowIndex: 2,
-      id: 'MSG-1',
-      dataIso: new Date(curYear, curMonth, 1, 8, 30, 0).toISOString(),
-      dataDisplay: formatDateTimeBr(new Date(curYear, curMonth, 1, 8, 30, 0)),
-      remetente: 'ADMINISTRADOR',
-      destinatario: 'TODOS',
-      mensagem: 'Janela de compras mensal aberta! Enviem suas requisições com justificativa caso haja aumento de consumo.',
-      lidaPor: [],
-      tipo: 'AVISO',
-      apagadaPor: []
-    }
-  ],
-  nfFiles: new Map()
-};
-
 export function createMemoryStore(env) {
+  const state = getMemoryState();
   if (env && env.AUTO_MODE && state.config.AUTO_MODE === 'false') {
     state.config.AUTO_MODE = String(env.AUTO_MODE);
   }

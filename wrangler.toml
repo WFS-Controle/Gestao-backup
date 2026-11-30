@@ -1,4 +1,4 @@
-name = "wfs-compras"
+name = "gestao-compras"
 main = "src/worker.js"
 compatibility_date = "2025-05-01"
 

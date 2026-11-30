@@ -1,13 +1,18 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Ephemeral fallback secret per runtime instance if SESSION_SECRET is unset
-const fallbackSecretBytes = new Uint8Array(32);
-globalThis.crypto.getRandomValues(fallbackSecretBytes);
-const EPHEMERAL_SECRET = Array.from(fallbackSecretBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+let cachedFallbackSecret = null;
 
 function getSessionSecret(env) {
-  return (env && env.SESSION_SECRET) ? String(env.SESSION_SECRET) : EPHEMERAL_SECRET;
+  if (env && env.SESSION_SECRET) {
+    return String(env.SESSION_SECRET);
+  }
+  if (!cachedFallbackSecret) {
+    const fallbackSecretBytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(fallbackSecretBytes);
+    cachedFallbackSecret = Array.from(fallbackSecretBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return cachedFallbackSecret;
 }
 
 function bytesToBase64Url(bytes) {
