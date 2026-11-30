@@ -1,28 +1,41 @@
 # WFS Compras
 
-Plataforma web desenvolvida em Google Apps Script para orquestrar requisições de materiais, fluxo de aprovações e rastreamento de entregas.
+Plataforma web para orquestrar requisições de materiais, fluxo de aprovações, rastreamento de entregas TOTVS, central de Notas Fiscais, chat interno e indicadores BI.
 
-## 🚀 Funcionalidades Principais
-* **Gestão de Prazos (SLA):** Trava de segurança para "Janela de Compras", com opções de acionamento automático (dias úteis definidos) ou manual.
-* **Catálogo Dinâmico:** Leitura em tempo real de base externa (via ID de Planilha) para garantir a padronização de nomenclatura e unidade de medida.
-* **Fluxo de Aprovação e Timeline:** Os pedidos passam por análise de Admin e, após aprovados, são cruzados automaticamente com a base de dadps para gerar uma timeline de entregas, previsões e fornecedores.
-* **Repositório de Notas Fiscais:** Upload direto pelo navegador, salvamento automático via Blob e organização em pastas seguras no Google Drive.
-* **Mural de Avisos (Chat):** Sistema interno de mensagens diretas e comunicados globais, segmentado por perfil de acesso.
-* **Business Intelligence (BI):** Painel de estatísticas com evolução mensal, rank de materiais mais consumidos e consumo por setor.
+## Arquitetura (GitHub + Cloudflare Pages + Google Sheets)
 
-## 🛠️ Tecnologias Utilizadas
-* **Backend:** Google Apps Script (V8)
-* **Banco de Dados:** Google Sheets (Múltiplas abas relacionais: Pedidos, Itens, Notificações).
-* **Armazenamento de Arquivos:** Google Drive API.
+- **Front-end (`public/index.html`)**: Interface preservada integralmente (mesma paleta, tipografia, modais, gráficos Chart.js e fluxos de usuário), servida via Cloudflare Pages ou Express local.
+- **Back-end unificado (`src/backend/`)**: Compatível tanto com **Cloudflare Pages Functions** (`functions/api/*`) quanto com **Node.js/Express** (`server.js`) sem dependências externas pesadas.
+- **Banco de Dados (`Google Sheets API v4` + `Google Drive API v3`)**: Conecta-se diretamente às abas `DB_PEDIDOS`, `DB_ITENS`, `DB_NOTIFICACOES`, `DB_CONFIG`, `CATALOGO` e `TODO PROCESSO` via Service Account. Quando as credenciais do Google ainda não estão configuradas, opera automaticamente com armazenamento em memória para testes.
 
-## 📂 Integrações e Variáveis de Ambiente
-Para rodar este sistema, é obrigatório configurar as seguintes Propriedades do Script (PropertiesService):
-* `ID_CATALOGO`: ID da planilha que contém os produtos permitidos.
-* `ID_CADIM_TOTVS`: ID da planilha espelho que fornece o status de requisições de compras e faturamento.
-* `AUTO_MODE`, `MANUAL_START`, `MANUAL_END`: Controladores internos do prazo do sistema.
+## Variáveis de Ambiente / Cloudflare Secrets
 
-## ⚙️ Configuração e Instalação
-1. Clone este repositório para o seu projeto no [Google Apps Script](https://script.google.com/).
-2. Adicione os IDs das planilhas de espelho no menu de **Configurações do Projeto > Propriedades do script**.
-3. Na primeira execução, rode a função `AUTORIZAR_SISTEMA()` manualmente no editor para conceder as permissões do Google Drive de forma transparente ao usuário final.
-4. Faça o Implante (Deploy) como Aplicativo da Web.
+Configure no Cloudflare Pages (**Settings > Environment variables / Secrets**) ou no ambiente local:
+
+- `GOOGLE_SERVICE_ACCOUNT_EMAIL`: E-mail da Service Account do Google Cloud.
+- `GOOGLE_PRIVATE_KEY`: Chave privada PEM da Service Account (`-----BEGIN PRIVATE KEY-----...`).
+- `ID_PLANILHA_PRINCIPAL`: ID da planilha com `DB_PEDIDOS`, `DB_ITENS`, `DB_NOTIFICACOES` e `DB_CONFIG`.
+- `ID_CATALOGO`: ID da planilha que contém a aba `CATALOGO` (se diferente da principal).
+- `ID_CADIM_TOTVS`: ID da planilha externa que contém a aba `TODO PROCESSO`.
+- `DRIVE_NF_FOLDER_ID`: *(Opcional)* ID da pasta no Google Drive para Notas Fiscais.
+- `ADMIN_PASSWORD`: Senha do perfil `ADMINISTRADOR` (se omitida, o primeiro acesso exibe o formulário para definir a senha inicial).
+- `SESSION_SECRET`: Chave secreta para assinatura dos tokens de sessão.
+- `SETORES_JSON`: Array JSON com os nomes dos setores (ex.: `["ALMOXARIFADO","MANUTENCAO"]`).
+
+> Lembre-se de compartilhar as planilhas e a pasta do Google Drive com o e-mail da `GOOGLE_SERVICE_ACCOUNT_EMAIL` (permissão de Editor).
+
+## Deploy no Cloudflare Pages via GitHub
+
+1. Envie este repositório para o GitHub.
+2. No painel do Cloudflare Pages, crie um projeto conectado ao repositório.
+3. Defina o diretório de saída de build como `public` (já configurado em `wrangler.toml`, sem comando de build obrigatório).
+4. Adicione as variáveis/secrets acima nas configurações do projeto e realize o deploy.
+
+## Execução Local (Node.js)
+
+```bash
+npm install
+npm run dev
+```
+
+O servidor inicia na porta `3000`.

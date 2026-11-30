@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <html>
 <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WFS Compras</title>
   <base target="_top">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
@@ -221,6 +224,13 @@
     .timeline-info h4 { margin: 0 0 5px 0; color: var(--text-strong); font-size: 15px; display: flex; align-items: center; gap: 8px; font-weight: 800;} 
     .timeline-info p { margin: 0; color: var(--text); font-size: 12px; line-height: 1.5;} 
     .nf-upload-area { margin-top: 15px; padding: 12px; background: #ffffff; border: 1px dashed #a1a1aa; border-radius: 8px; display: flex; gap: 10px; align-items: center; }
+    @media print {
+      body * { visibility: hidden; }
+      #modal-print-totvs, #print-totvs-body, #print-totvs-body * { visibility: visible; }
+      #modal-print-totvs { position: absolute; left: 0; top: 0; width: 100%; height: auto; background: #ffffff; padding: 0; }
+      #modal-print-totvs .modal-box { box-shadow: none; border: none; max-height: none; overflow: visible; width: 100%; padding: 0; }
+      #print-totvs-body { max-height: none !important; overflow: visible !important; border: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -231,6 +241,11 @@
       <select id="login-setor" class="inp-login" onchange="verificarAdmin()"><option value="" disabled selected>Selecione seu Setor...</option></select>
       <input type="text" id="login-nome" class="inp-login" placeholder="Seu Nome (Gestor)" autocomplete="off">
       <input type="password" id="login-senha" class="inp-login hidden" placeholder="Senha de Acesso">
+      <div id="login-admin-setup" class="hidden" style="text-align: left;">
+        <div style="font-size: 11px; color: var(--info); font-weight: 700; margin-bottom: 8px; background: #e0f2fe; padding: 8px 10px; border-radius: 6px; border: 1px solid #bae6fd;">Primeiro acesso: defina a senha do Administrador.</div>
+        <input type="password" id="setup-admin-senha" class="inp-login" placeholder="Nova Senha (mín. 6 caracteres)">
+        <input type="password" id="setup-admin-confirma" class="inp-login" placeholder="Confirmar Senha">
+      </div>
       <button id="btn-entrar" class="btn-login" onclick="fazerLogin()">ENTRAR NO SISTEMA</button>
       <div id="msg-login" style="color:var(--danger); font-size:12px; margin-top:15px; min-height: 15px; font-weight: 600;"></div>
     </div>
@@ -468,6 +483,92 @@
     </div>
   </div>
 
+  <div id="modal-print-totvs" class="modal-overlay">
+    <div class="modal-box" style="width: 960px; max-width: 96vw;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
+        <h3 style="color: var(--text-strong); margin: 0; font-weight: 800; display: flex; align-items: center; gap: 8px;"><span class="material-icons" style="color: #003366;">print</span> Exportação TOTVS - WFS Compras</h3>
+        <div style="display: flex; gap: 10px;">
+          <button class="btn-add" style="background: #003366;" onclick="window.print()"><span class="material-icons" style="font-size: 16px;">print</span> IMPRIMIR / GERAR PDF</button>
+          <button class="btn-sec" onclick="document.getElementById('modal-print-totvs').style.display='none'">Fechar</button>
+        </div>
+      </div>
+      <p style="color: var(--text-muted); font-style: italic; font-size: 12px; margin-top: 0;">Dica: Selecione a tabela abaixo e copie (Ctrl+C) para colar no Excel (Ctrl+V).</p>
+      <div id="print-totvs-body" style="overflow-y: auto; max-height: 68vh; background: #ffffff; padding: 16px; border-radius: 8px; border: 1px solid var(--border);"></div>
+    </div>
+  </div>
+
+  <script>
+    let AUTH_TOKEN = null;
+    let ADMIN_CONFIGURED = true;
+
+    function escHtml(v) {
+      return String(v === undefined || v === null ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeUrl(raw) {
+      if (!raw) return '';
+      const s = String(raw).trim();
+      if (s.startsWith('/api/nf/')) return s;
+      try {
+        const u = new URL(s);
+        if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+      } catch {}
+      return '';
+    }
+
+    (function () {
+      function createRunner(successHandler, failureHandler) {
+        return new Proxy({}, {
+          get(_target, prop) {
+            if (prop === 'withSuccessHandler') {
+              return function (fn) { return createRunner(fn, failureHandler); };
+            }
+            if (prop === 'withFailureHandler') {
+              return function (fn) { return createRunner(successHandler, fn); };
+            }
+            if (prop === 'withUserObject') {
+              return function () { return createRunner(successHandler, failureHandler); };
+            }
+            return function (...args) {
+              const headers = { 'Content-Type': 'application/json' };
+              if (AUTH_TOKEN) {
+                headers['Authorization'] = 'Bearer ' + AUTH_TOKEN;
+              }
+              fetch('/api/rpc/' + encodeURIComponent(String(prop)), {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ args })
+              })
+                .then(async (res) => {
+                  const data = await res.json();
+                  if (res.status === 401 && AUTH_TOKEN) {
+                    AUTH_TOKEN = null;
+                    fazerLogout();
+                    throw new Error(data.error || 'Sessão expirada.');
+                  }
+                  if (!res.ok) throw new Error(data.error || 'Erro no servidor');
+                  if (typeof successHandler === 'function') successHandler(data.result);
+                })
+                .catch((err) => {
+                  if (typeof failureHandler === 'function') failureHandler(err);
+                  else console.error('RPC error:', prop, err);
+                });
+            };
+          }
+        });
+      }
+      window.google = window.google || {};
+      window.google.script = window.google.script || {};
+      Object.defineProperty(window.google.script, 'run', {
+        get() { return createRunner(null, null); }
+      });
+    })();
+  </script>
   <script>
     let USER = null; let CATALOGO_CACHE = []; let CARRINHO_ATUAL = []; let MEUS_PEDIDOS_CACHE = []; let ITENS_DETALHE_CACHE = []; let SYSTEM_LOCKED = false; 
     let ALL_SETORES = []; let ULTIMO_PEDIDO_ITENS = []; let MES_ULTIMO_PEDIDO = ""; let SYSTEM_INFO_CACHE = null; let NOTIFICACOES_CACHE = []; let CHATS_AGRUPADOS = {};
@@ -490,38 +591,125 @@
 
     function atualizarMesReferencia() { const data = new Date(); let mesRef = data.getMonth() + 1; let anoRef = data.getFullYear(); if (mesRef > 11) { mesRef = 0; anoRef++; } const mesesCompletos = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]; document.getElementById('lbl-mes-ref').innerText = `${mesesCompletos[mesRef]} / ${anoRef}`; }
     
-    window.onload = function() { atualizarMesReferencia(); google.script.run.withSuccessHandler(lista => { ALL_SETORES = lista; let select = document.getElementById('login-setor'); let selectDash = document.getElementById('filtro-dash-admin'); let selectNfs = document.getElementById('filtro-nfs-admin'); let selectBi = document.getElementById('filtro-bi-admin'); lista.forEach(setor => { select.innerHTML += `<option value="${setor}">${setor}</option>`; if(setor !== "ADMINISTRADOR") { selectDash.innerHTML += `<option value="${setor}">${setor}</option>`; selectNfs.innerHTML += `<option value="${setor}">${setor}</option>`; selectBi.innerHTML += `<option value="${setor}">${setor}</option>`; } }); }).getListaSetores(); };
+    window.onload = function() {
+      atualizarMesReferencia();
+      google.script.run.withSuccessHandler(st => {
+        if (st && typeof st.adminConfigured === 'boolean') {
+          ADMIN_CONFIGURED = st.adminConfigured;
+          verificarAdmin();
+        }
+      }).getAuthStatus();
+      google.script.run.withSuccessHandler(lista => {
+        ALL_SETORES = lista;
+        let select = document.getElementById('login-setor');
+        let selectDash = document.getElementById('filtro-dash-admin');
+        let selectNfs = document.getElementById('filtro-nfs-admin');
+        let selectBi = document.getElementById('filtro-bi-admin');
+        lista.forEach(setor => {
+          const opt = `<option value="${escHtml(setor)}">${escHtml(setor)}</option>`;
+          select.innerHTML += opt;
+          if (setor !== "ADMINISTRADOR") {
+            selectDash.innerHTML += opt;
+            selectNfs.innerHTML += opt;
+            selectBi.innerHTML += opt;
+          }
+        });
+      }).getListaSetores();
+    };
     
     document.addEventListener('keydown', function(e) { if (e.key === "Enter" && document.getElementById('view-login').classList.contains('active')) fazerLogin(); });
 
-    function verificarAdmin() { let s = document.getElementById('login-setor').value; if (s === "ADMINISTRADOR") { document.getElementById('login-nome').classList.add('hidden'); document.getElementById('login-senha').classList.remove('hidden'); } else { document.getElementById('login-nome').classList.remove('hidden'); document.getElementById('login-senha').classList.add('hidden'); } }
+    function verificarAdmin() {
+      let s = document.getElementById('login-setor').value;
+      let btn = document.getElementById('btn-entrar');
+      if (s === "ADMINISTRADOR") {
+        document.getElementById('login-nome').classList.add('hidden');
+        if (!ADMIN_CONFIGURED) {
+          document.getElementById('login-senha').classList.add('hidden');
+          document.getElementById('login-admin-setup').classList.remove('hidden');
+          btn.innerText = "DEFINIR SENHA E ENTRAR";
+        } else {
+          document.getElementById('login-admin-setup').classList.add('hidden');
+          document.getElementById('login-senha').classList.remove('hidden');
+          btn.innerText = "ENTRAR NO SISTEMA";
+        }
+      } else {
+        document.getElementById('login-nome').classList.remove('hidden');
+        document.getElementById('login-senha').classList.add('hidden');
+        document.getElementById('login-admin-setup').classList.add('hidden');
+        btn.innerText = "ENTRAR NO SISTEMA";
+      }
+    }
+
+    function concluirLogin(res) {
+      USER = res;
+      AUTH_TOKEN = res.token || null;
+      document.getElementById('lbl-user').innerText = USER.perfil === 'ADMIN' ? "ANGELICA" : USER.usuario.split(' ')[0];
+      document.getElementById('lbl-setor').innerText = USER.setor;
+      document.getElementById('lbl-user-greeting').innerText = USER.perfil === 'ADMIN' ? "ANGELICA" : USER.usuario.split(' ')[0];
+      if (USER.perfil === 'ADMIN') {
+        document.getElementById('menu-admin-group').style.display = 'flex';
+        document.getElementById('box-filtro-dash').style.display = 'flex';
+        document.getElementById('box-filtro-bi').style.display = 'block';
+        verificarNovasNFs();
+        let selectDash = document.getElementById('filtro-dash-admin');
+        if (selectDash) selectDash.value = 'SELECIONE';
+      } else {
+        document.getElementById('menu-admin-group').style.display = 'none';
+        document.getElementById('box-filtro-dash').style.display = 'none';
+        document.getElementById('box-filtro-bi').style.display = 'none';
+      }
+      document.getElementById('view-login').classList.remove('active');
+      document.getElementById('view-dash').classList.add('active');
+      carregarPedidos();
+      buscarNotificacoesSino();
+    }
 
     function fazerLogin() {
-      let setor = document.getElementById('login-setor').value; let nome = document.getElementById('login-nome').value; let senha = document.getElementById('login-senha').value;
-      let msg = document.getElementById('msg-login'); let btn = document.getElementById('btn-entrar'); if (!setor) return msg.innerText = "Selecione a Área de acesso."; btn.innerText = "VERIFICANDO..."; btn.disabled = true; msg.innerText = "";
+      let setor = document.getElementById('login-setor').value;
+      let nome = document.getElementById('login-nome').value;
+      let senha = document.getElementById('login-senha').value;
+      let msg = document.getElementById('msg-login');
+      let btn = document.getElementById('btn-entrar');
+      if (!setor) return msg.innerText = "Selecione a Área de acesso.";
+
+      if (setor === "ADMINISTRADOR" && !ADMIN_CONFIGURED) {
+        let p1 = document.getElementById('setup-admin-senha').value;
+        let p2 = document.getElementById('setup-admin-confirma').value;
+        if (!p1 || p1.length < 6) return msg.innerText = "A senha deve ter pelo menos 6 caracteres.";
+        if (p1 !== p2) return msg.innerText = "As senhas não conferem.";
+        btn.innerText = "CONFIGURANDO..."; btn.disabled = true; msg.innerText = "";
+        google.script.run.withSuccessHandler(res => {
+          btn.disabled = false;
+          if (res.sucesso) {
+            ADMIN_CONFIGURED = true;
+            document.getElementById('setup-admin-senha').value = "";
+            document.getElementById('setup-admin-confirma').value = "";
+            concluirLogin(res);
+          } else {
+            btn.innerText = "DEFINIR SENHA E ENTRAR";
+            msg.innerText = res.erro || "Erro ao configurar administrador.";
+          }
+        }).configurarAdminInicial(p1);
+        return;
+      }
+
+      btn.innerText = "VERIFICANDO..."; btn.disabled = true; msg.innerText = "";
       google.script.run.withSuccessHandler(res => {
         btn.innerText = "ENTRAR NO SISTEMA"; btn.disabled = false;
         if (res.sucesso) {
-          USER = res; document.getElementById('lbl-user').innerText = USER.perfil === 'ADMIN' ? "ANGELICA" : USER.usuario.split(' ')[0]; document.getElementById('lbl-setor').innerText = USER.setor; document.getElementById('lbl-user-greeting').innerText = USER.perfil === 'ADMIN' ? "ANGELICA" : USER.usuario.split(' ')[0]; 
-          if(USER.perfil === 'ADMIN') { 
-              document.getElementById('menu-admin-group').style.display = 'flex'; 
-              document.getElementById('box-filtro-dash').style.display = 'flex'; 
-              document.getElementById('box-filtro-bi').style.display = 'block'; 
-              verificarNovasNFs(); 
-              let selectDash = document.getElementById('filtro-dash-admin');
-              if(selectDash) selectDash.value = 'SELECIONE';
-          } else { 
-              document.getElementById('menu-admin-group').style.display = 'none'; 
-              document.getElementById('box-filtro-dash').style.display = 'none'; 
-              document.getElementById('box-filtro-bi').style.display = 'none'; 
-          } 
-          document.getElementById('view-login').classList.remove('active'); document.getElementById('view-dash').classList.add('active');
-          carregarPedidos(); buscarNotificacoesSino();
-        } else { msg.innerText = res.erro; }
+          concluirLogin(res);
+        } else {
+          if (res.needsSetup) {
+            ADMIN_CONFIGURED = false;
+            verificarAdmin();
+          }
+          msg.innerText = res.erro;
+        }
       }).tentarLogin(setor, nome, senha);
     }
 
-    function fazerLogout() { USER = null; document.getElementById('login-setor').selectedIndex = 0; document.getElementById('login-nome').value = ""; document.getElementById('login-senha').value = ""; document.getElementById('msg-login').innerText = ""; document.getElementById('main-grid-container').innerHTML = ""; document.getElementById('kpi-panel').innerHTML = ""; document.getElementById('badge-notif').style.display = 'none'; document.getElementById('badge-menu-nfs').style.display = 'none'; verificarAdmin(); navegarApp('page-dashboard', document.querySelector('.nav-item.active')); document.getElementById('view-dash').classList.remove('active'); document.getElementById('view-login').classList.add('active'); }
+    function fazerLogout() { USER = null; AUTH_TOKEN = null; document.getElementById('login-setor').selectedIndex = 0; document.getElementById('login-nome').value = ""; document.getElementById('login-senha').value = ""; document.getElementById('msg-login').innerText = ""; document.getElementById('main-grid-container').innerHTML = ""; document.getElementById('kpi-panel').innerHTML = ""; document.getElementById('badge-notif').style.display = 'none'; document.getElementById('badge-menu-nfs').style.display = 'none'; verificarAdmin(); navegarApp('page-dashboard', document.querySelector('.nav-item.active')); document.getElementById('view-dash').classList.remove('active'); document.getElementById('view-login').classList.add('active'); }
     function navegarApp(pageId, btnElement) { document.getElementById('page-dashboard').style.display = 'none'; document.getElementById('page-nfs').style.display = 'none'; document.getElementById('page-bi').style.display = 'none'; document.getElementById(pageId).style.display = 'block'; document.querySelectorAll('.sidebar-nav .nav-item').forEach(el => el.classList.remove('active')); btnElement.classList.add('active'); if(pageId === 'page-dashboard') carregarPedidos(); if(pageId === 'page-nfs') carregarCentralNF(); if(pageId === 'page-bi') carregarPainelBI(); }
 
     function carregarPainelBI() { 
@@ -568,11 +756,11 @@
     function buscarNotificacoesSino() { google.script.run.withSuccessHandler(res => { if (res.sucesso) { NOTIFICACOES_CACHE = res.dados; agruparChats(NOTIFICACOES_CACHE); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (res.naoLidas > 0) { badge.innerText = res.naoLidas; badge.style.display = 'flex'; bell.classList.add('has-unread'); } else { badge.style.display = 'none'; bell.classList.remove('has-unread'); } if (document.getElementById('drawer-notificacoes').classList.contains('open')) renderizarListaChats(); } }).obterNotificacoes(USER.setor, USER.perfil); }
     function agruparChats(mensagensRaw) { CHATS_AGRUPADOS = {}; mensagensRaw.forEach(msg => { let target = ""; if (USER.perfil === 'ADMIN') { if (msg.destinatario === 'TODOS') target = 'COMUNICADOS GERAIS'; else target = (msg.remetente === 'ADMINISTRADOR') ? msg.destinatario : msg.remetente; } else { target = 'ADMINISTRADOR'; } if (!CHATS_AGRUPADOS[target]) CHATS_AGRUPADOS[target] = { mensagens: [], unread: false, lastMsg: "", lastDate: "", partner: target }; CHATS_AGRUPADOS[target].mensagens.push(msg); if (!msg.lida) CHATS_AGRUPADOS[target].unread = true; CHATS_AGRUPADOS[target].lastMsg = msg.mensagem; CHATS_AGRUPADOS[target].lastDate = msg.data; }); }
     function abrirMuralNotificacoes() { document.getElementById('overlay-notificacoes').style.display = 'block'; document.getElementById('drawer-notificacoes').classList.add('open'); document.getElementById('box-btn-nova-msg').style.display = (USER.perfil === 'ADMIN') ? 'block' : 'none'; renderizarListaChats(); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (badge.style.display !== 'none') { badge.style.display = 'none'; bell.classList.remove('has-unread'); google.script.run.marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, null); } }
-    function renderizarListaChats() { let box = document.getElementById('lista-notificacoes'); box.innerHTML = ""; let chaves = Object.keys(CHATS_AGRUPADOS); if (chaves.length === 0) { box.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">Nenhuma conversa em andamento.</div>`; return; } chaves.sort((a,b) => { if(CHATS_AGRUPADOS[a].unread && !CHATS_AGRUPADOS[b].unread) return -1; if(!CHATS_AGRUPADOS[a].unread && CHATS_AGRUPADOS[b].unread) return 1; return 0; }); chaves.forEach(target => { let chat = CHATS_AGRUPADOS[target]; let isNaoLida = chat.unread ? 'nao-lida' : ''; let previewTexto = chat.lastMsg.length > 50 ? chat.lastMsg.substring(0, 50) + "..." : chat.lastMsg; let icon = target === 'COMUNICADOS GERAIS' ? 'campaign' : 'forum'; box.innerHTML += `<div class="msg-card ${isNaoLida}" onclick="abrirChatCompleto('${target}')"><div class="msg-data">${chat.lastDate}</div><div class="msg-remetente"><span class="material-icons" style="font-size: 14px; vertical-align: middle;">${icon}</span> ${target}</div><div class="msg-texto">${previewTexto}</div><div style="font-size: 10px; color: var(--info); font-weight: bold; margin-top: 10px; display: flex; align-items: center; justify-content: space-between;"><span style="display:flex; align-items:center; gap:3px;"><span class="material-icons" style="font-size: 12px;">open_in_new</span> Abrir chat</span><button class="btn-icon" style="color:var(--text-muted);" title="Ocultar chat da minha tela" onclick="event.stopPropagation(); apagarChatTarget('${target}')"><span class="material-icons" style="font-size: 14px;">delete</span></button></div></div>`; }); }
-    function abrirChatCompleto(target) { let chat = CHATS_AGRUPADOS[target]; if(!chat) return; let isGestor = USER.perfil !== 'ADMIN'; let ultimaMsg = chat.mensagens[chat.mensagens.length - 1]; let canReply = true; if (target === 'COMUNICADOS GERAIS') { canReply = false; } else if (isGestor && ultimaMsg.remetente !== 'ADMINISTRADOR') { canReply = false; } let historyHtml = chat.mensagens.map(m => { let souEu = (USER.perfil === 'ADMIN' && m.remetente === 'ADMINISTRADOR') || (USER.perfil !== 'ADMIN' && m.remetente === USER.setor); let alignObj = souEu ? 'align-self: flex-end; background: var(--primary); color: white;' : 'align-self: flex-start; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong);'; let timeColor = souEu ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)'; return `<div style="padding: 10px 15px; border-radius: 12px; margin-bottom: 10px; max-width: 85%; font-size: 13px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; box-shadow: 0 2px 4px rgba(0,0,0,0.05); ${alignObj}">${m.mensagem}<div style="font-size: 9px; color: ${timeColor}; margin-top: 5px; text-align: right;">${m.data}</div></div>`; }).join(''); let modalHtml = `<div id="swal-chat-box" style="display: flex; flex-direction: column; background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid var(--border); max-height: 350px; overflow-y: auto; text-align: left; margin-bottom: 15px;">${historyHtml}</div>`; if (canReply) { modalHtml += `<textarea id="swal-custom-reply" rows="3" placeholder="Escreva sua resposta aqui..." style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; box-sizing: border-box; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500;"></textarea>`; } else if (isGestor) { modalHtml += `<div style="font-size: 12px; color: #d97706; text-align: center; border: 1px dashed #f59e0b; padding: 12px; border-radius: 6px; background: #fffbeb; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">hourglass_empty</span> Você já respondeu. Aguarde o retorno do Administrador.</div>`; } else if (target === 'COMUNICADOS GERAIS') { modalHtml += `<div style="font-size: 12px; color: var(--info); text-align: center; border: 1px dashed var(--info); padding: 12px; border-radius: 6px; background: #e0f2fe; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">campaign</span> Histórico de avisos gerais enviados por você.</div>`; } Swal.fire({ title: `<span class="material-icons" style="font-size: 18px; vertical-align: middle; color: var(--primary);">forum</span> <span style="color: var(--text-strong); font-size: 18px;">Conversa com ${target}</span>`, html: modalHtml, showCancelButton: true, showConfirmButton: canReply, confirmButtonText: '<span class="material-icons" style="font-size: 16px; vertical-align: middle;">send</span> Enviar', cancelButtonText: 'Fechar', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', width: '650px', background: '#ffffff', didOpen: () => { let b = document.getElementById('swal-chat-box'); if(b) b.scrollTop = b.scrollHeight; }, preConfirm: () => { if (canReply) { const txt = document.getElementById('swal-custom-reply').value.trim(); if (!txt) Swal.showValidationMessage('Escreva uma resposta para enviar.'); return txt; } } }).then((result) => { if (result.isConfirmed && canReply) { Swal.fire({ title: 'Enviando...', didOpen: () => Swal.showLoading() }); let remetente = USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor; let destinatarioParaEnviar = target === 'ADMINISTRADOR' ? 'ADMINISTRADOR' : target; google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Sua resposta foi enviada.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao(remetente, destinatarioParaEnviar, result.value, 'RESPOSTA'); } }); if (chat.unread) { google.script.run.marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, target === 'ADMINISTRADOR' ? null : target); } }
+    function renderizarListaChats() { let box = document.getElementById('lista-notificacoes'); box.innerHTML = ""; let chaves = Object.keys(CHATS_AGRUPADOS); if (chaves.length === 0) { box.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">Nenhuma conversa em andamento.</div>`; return; } chaves.sort((a,b) => { if(CHATS_AGRUPADOS[a].unread && !CHATS_AGRUPADOS[b].unread) return -1; if(!CHATS_AGRUPADOS[a].unread && CHATS_AGRUPADOS[b].unread) return 1; return 0; }); chaves.forEach(target => { let chat = CHATS_AGRUPADOS[target]; let isNaoLida = chat.unread ? 'nao-lida' : ''; let previewTexto = chat.lastMsg.length > 50 ? chat.lastMsg.substring(0, 50) + "..." : chat.lastMsg; let icon = target === 'COMUNICADOS GERAIS' ? 'campaign' : 'forum'; box.innerHTML += `<div class="msg-card ${isNaoLida}" onclick="abrirChatCompleto('${escHtml(target)}')"><div class="msg-data">${escHtml(chat.lastDate)}</div><div class="msg-remetente"><span class="material-icons" style="font-size: 14px; vertical-align: middle;">${icon}</span> ${escHtml(target)}</div><div class="msg-texto">${escHtml(previewTexto)}</div><div style="font-size: 10px; color: var(--info); font-weight: bold; margin-top: 10px; display: flex; align-items: center; justify-content: space-between;"><span style="display:flex; align-items:center; gap:3px;"><span class="material-icons" style="font-size: 12px;">open_in_new</span> Abrir chat</span><button class="btn-icon" style="color:var(--text-muted);" title="Ocultar chat da minha tela" onclick="event.stopPropagation(); apagarChatTarget('${escHtml(target)}')"><span class="material-icons" style="font-size: 14px;">delete</span></button></div></div>`; }); }
+    function abrirChatCompleto(target) { let chat = CHATS_AGRUPADOS[target]; if(!chat) return; let isGestor = USER.perfil !== 'ADMIN'; let ultimaMsg = chat.mensagens[chat.mensagens.length - 1]; let canReply = true; if (target === 'COMUNICADOS GERAIS') { canReply = false; } else if (isGestor && ultimaMsg.remetente !== 'ADMINISTRADOR') { canReply = false; } let historyHtml = chat.mensagens.map(m => { let souEu = (USER.perfil === 'ADMIN' && m.remetente === 'ADMINISTRADOR') || (USER.perfil !== 'ADMIN' && m.remetente === USER.setor); let alignObj = souEu ? 'align-self: flex-end; background: var(--primary); color: white;' : 'align-self: flex-start; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong);'; let timeColor = souEu ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)'; return `<div style="padding: 10px 15px; border-radius: 12px; margin-bottom: 10px; max-width: 85%; font-size: 13px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; box-shadow: 0 2px 4px rgba(0,0,0,0.05); ${alignObj}">${escHtml(m.mensagem)}<div style="font-size: 9px; color: ${timeColor}; margin-top: 5px; text-align: right;">${escHtml(m.data)}</div></div>`; }).join(''); let modalHtml = `<div id="swal-chat-box" style="display: flex; flex-direction: column; background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid var(--border); max-height: 350px; overflow-y: auto; text-align: left; margin-bottom: 15px;">${historyHtml}</div>`; if (canReply) { modalHtml += `<textarea id="swal-custom-reply" rows="3" placeholder="Escreva sua resposta aqui..." style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; box-sizing: border-box; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500;"></textarea>`; } else if (isGestor) { modalHtml += `<div style="font-size: 12px; color: #d97706; text-align: center; border: 1px dashed #f59e0b; padding: 12px; border-radius: 6px; background: #fffbeb; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">hourglass_empty</span> Você já respondeu. Aguarde o retorno do Administrador.</div>`; } else if (target === 'COMUNICADOS GERAIS') { modalHtml += `<div style="font-size: 12px; color: var(--info); text-align: center; border: 1px dashed var(--info); padding: 12px; border-radius: 6px; background: #e0f2fe; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">campaign</span> Histórico de avisos gerais enviados por você.</div>`; } Swal.fire({ title: `<span class="material-icons" style="font-size: 18px; vertical-align: middle; color: var(--primary);">forum</span> <span style="color: var(--text-strong); font-size: 18px;">Conversa com ${escHtml(target)}</span>`, html: modalHtml, showCancelButton: true, showConfirmButton: canReply, confirmButtonText: '<span class="material-icons" style="font-size: 16px; vertical-align: middle;">send</span> Enviar', cancelButtonText: 'Fechar', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', width: '650px', background: '#ffffff', didOpen: () => { let b = document.getElementById('swal-chat-box'); if(b) b.scrollTop = b.scrollHeight; }, preConfirm: () => { if (canReply) { const txt = document.getElementById('swal-custom-reply').value.trim(); if (!txt) Swal.showValidationMessage('Escreva uma resposta para enviar.'); return txt; } } }).then((result) => { if (result.isConfirmed && canReply) { Swal.fire({ title: 'Enviando...', didOpen: () => Swal.showLoading() }); let remetente = USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor; let destinatarioParaEnviar = target === 'ADMINISTRADOR' ? 'ADMINISTRADOR' : target; google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Sua resposta foi enviada.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao(remetente, destinatarioParaEnviar, result.value, 'RESPOSTA'); } }); if (chat.unread) { google.script.run.marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, target === 'ADMINISTRADOR' ? null : target); } }
     function apagarChatTarget(target) { Swal.fire({ title: 'Ocultar Histórico', text: `Deseja limpar essa conversa da SUA tela? (O outro lado continuará vendo a conversa normalmente).`, icon: 'question', showCancelButton: true, confirmButtonColor: '#dc2626', confirmButtonText: 'Sim, Ocultar' }).then(result => { if(result.isConfirmed) { Swal.fire({ title: 'Limpando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Pronto!', 'Caixa de entrada limpa.', 'success'); buscarNotificacoesSino(); } }).apagarHistoricoChat(target, USER.perfil, USER.setor); } }); }
     function fecharMuralNotificacoes() { document.getElementById('overlay-notificacoes').style.display = 'none'; document.getElementById('drawer-notificacoes').classList.remove('open'); buscarNotificacoesSino(); }
-    function abrirEnvioMensagemAdmin() { let optionsHtml = `<option value="TODOS">TODOS OS SETORES (Comunicado Geral)</option>`; ALL_SETORES.filter(s => s !== "ADMINISTRADOR").forEach(s => { optionsHtml += `<option value="${s}">${s}</option>`; }); Swal.fire({ title: '<span style="color: var(--text-strong);">Nova Mensagem</span>', background: '#ffffff', html: `<div style="text-align: left;"><label style="color:var(--text-strong); font-weight: 700;">Destinatário</label><select id="swal-destinatario" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; margin-bottom: 15px; outline: none; font-family: Inter; font-weight: 500;">${optionsHtml}</select><label style="color:var(--text-strong); font-weight: 700;">Mensagem</label><textarea id="swal-msg" rows="4" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; font-family: Inter; font-weight: 500;"></textarea></div>`, showCancelButton: true, confirmButtonText: 'Enviar Mensagem', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', preConfirm: () => { const dest = document.getElementById('swal-destinatario').value; const msg = document.getElementById('swal-msg').value; if (!msg) { Swal.showValidationMessage('Escreva uma mensagem.'); } return { dest: dest, msg: msg } } }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Disparando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Comunicado disparado.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao('ADMINISTRADOR', result.value.dest, result.value.msg); } }); }
+    function abrirEnvioMensagemAdmin() { let optionsHtml = `<option value="TODOS">TODOS OS SETORES (Comunicado Geral)</option>`; ALL_SETORES.filter(s => s !== "ADMINISTRADOR").forEach(s => { optionsHtml += `<option value="${escHtml(s)}">${escHtml(s)}</option>`; }); Swal.fire({ title: '<span style="color: var(--text-strong);">Nova Mensagem</span>', background: '#ffffff', html: `<div style="text-align: left;"><label style="color:var(--text-strong); font-weight: 700;">Destinatário</label><select id="swal-destinatario" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; margin-bottom: 15px; outline: none; font-family: Inter; font-weight: 500;">${optionsHtml}</select><label style="color:var(--text-strong); font-weight: 700;">Mensagem</label><textarea id="swal-msg" rows="4" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; font-family: Inter; font-weight: 500;"></textarea></div>`, showCancelButton: true, confirmButtonText: 'Enviar Mensagem', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', preConfirm: () => { const dest = document.getElementById('swal-destinatario').value; const msg = document.getElementById('swal-msg').value; if (!msg) { Swal.showValidationMessage('Escreva uma mensagem.'); } return { dest: dest, msg: msg } } }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Disparando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Comunicado disparado.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao('ADMINISTRADOR', result.value.dest, result.value.msg); } }); }
 
     function renderizarKPIs(isAd, mesAtual, anoAtual, setoresParaMostrar) { let panel = document.getElementById('kpi-panel'); panel.innerHTML = ""; const hoje = new Date(); hoje.setHours(0,0,0,0); if (isAd) { let pendentes = MEUS_PEDIDOS_CACHE.filter(p => p.status === 'PENDENTE' && setoresParaMostrar.includes(p.setor)).length; let statusSys = SYSTEM_INFO_CACHE.isLocked ? "FECHADO" : "ABERTO"; let corSys = SYSTEM_INFO_CACHE.isLocked ? "var(--danger)" : "var(--success)"; let corPendente = pendentes > 0 ? "var(--accent)" : "var(--success)"; panel.innerHTML = `<div class="kpi-card" style="--border-color: ${corPendente}; cursor: pointer;" onclick="filtrarAdminPendentes()" title="Clique para ver os setores com pendências"><div class="kpi-icon" style="background: ${corPendente}20; color: ${corPendente};"><span class="material-icons">pending_actions</span></div><div class="kpi-text"><div class="kpi-label">Aprovação Pendente</div><div class="kpi-value">${pendentes} Pedido(s)</div></div></div><div class="kpi-card" style="--border-color: ${corSys};"><div class="kpi-icon" style="background: ${corSys}20; color: ${corSys};"><span class="material-icons">${SYSTEM_INFO_CACHE.isLocked ? 'lock' : 'lock_open'}</span></div><div class="kpi-text"><div class="kpi-label">Status da Janela</div><div class="kpi-value" style="color: ${corSys};">${statusSys}</div></div></div>`; } else { let pedidoMes = MEUS_PEDIDOS_CACHE.find(p => p.data.includes(`/${String(mesAtual).padStart(2, '0')}/${anoAtual}`)); let txtStatus = pedidoMes ? pedidoMes.status : "PENDENTE ENVIO"; let corStatus = txtStatus === 'PENDENTE' ? 'var(--accent)' : (txtStatus === 'APROVADO' ? 'var(--success)' : (txtStatus === 'PENDENTE ENVIO' ? 'var(--danger)' : '#a1a1aa')); let iconStatus = txtStatus === 'PENDENTE' ? 'hourglass_empty' : (txtStatus === 'APROVADO' ? 'check_circle' : 'warning'); let txtTimer = "--"; let iconeTimer = "timer"; let corTimer = "var(--text-strong)"; if (SYSTEM_INFO_CACHE.isLocked) { let dtIni = new Date(SYSTEM_INFO_CACHE.inicio + "T00:00:00"); if(hoje < dtIni) { let diff = Math.ceil((dtIni - hoje) / (1000*60*60*24)); txtTimer = `Abre em ${diff} dia(s)`; corTimer = "var(--info)"; } else { txtTimer = "Aguardando Mês"; corTimer = "var(--danger)"; iconeTimer = "lock"; } } else { let dtFim = new Date(SYSTEM_INFO_CACHE.fim + "T23:59:59"); let diff = Math.ceil((dtFim - hoje) / (1000*60*60*24)); if (diff === 0) { txtTimer = "Fecha Hoje!"; corTimer = "var(--danger)"; } else { txtTimer = `Fecha em ${diff} dia(s)`; corTimer = "var(--success)"; } } panel.innerHTML = `<div class="kpi-card" style="--border-color: ${corStatus};"><div class="kpi-icon" style="background: ${corStatus}20; color: ${corStatus};"><span class="material-icons">${iconStatus}</span></div><div class="kpi-text"><div class="kpi-label">Sua Situação no Mês</div><div class="kpi-value" style="color: ${corStatus};">${txtStatus}</div></div></div><div class="kpi-card" style="--border-color: ${corTimer};"><div class="kpi-icon" style="background: #f4f4f5; color: ${corTimer};"><span class="material-icons">${iconeTimer}</span></div><div class="kpi-text"><div class="kpi-label">Janela de Compras</div><div class="kpi-value" style="color: ${corTimer};">${txtTimer}</div></div></div>`; } }
     
@@ -589,11 +777,11 @@
             let pedidoPendente = pedidosDoSetor.find(p => p.status === 'PENDENTE');
             let dataUltimo = pedidoPendente ? pedidoPendente.data.split(' ')[0] : "--/--/----"; 
             
-            grid.innerHTML += `<div class="sector-card" onclick="abrirHistoricoSetor('${setor}')" style="border: 2px solid var(--accent);"><div class="sector-card-header"><div class="sector-icon" style="color: var(--accent); background: #fef3c7;"><span class="material-icons">notification_important</span></div><div style="flex-grow: 1;"><div class="sector-name">${setor}</div><div style="font-size: 10px; color: var(--text-muted); font-weight: 600;">Requer Atenção</div></div><span style="background: #fef3c7; color: var(--accent); padding: 4px 8px; border-radius: 6px; font-size: 9px; font-weight: 800;">PENDENTE</span></div><div class="sector-body"><div class="sector-info-row"><span>Data da Requisição:</span><span style="color: var(--text-strong); font-weight: 700;">${dataUltimo}</span></div></div></div>`; 
+            grid.innerHTML += `<div class="sector-card" onclick="abrirHistoricoSetor('${escHtml(setor)}')" style="border: 2px solid var(--accent);"><div class="sector-card-header"><div class="sector-icon" style="color: var(--accent); background: #fef3c7;"><span class="material-icons">notification_important</span></div><div style="flex-grow: 1;"><div class="sector-name">${escHtml(setor)}</div><div style="font-size: 10px; color: var(--text-muted); font-weight: 600;">Requer Atenção</div></div><span style="background: #fef3c7; color: var(--accent); padding: 4px 8px; border-radius: 6px; font-size: 9px; font-weight: 800;">PENDENTE</span></div><div class="sector-body"><div class="sector-info-row"><span>Data da Requisição:</span><span style="color: var(--text-strong); font-weight: 700;">${escHtml(dataUltimo)}</span></div></div></div>`; 
         });
     }
 
-    function carregarPedidos() { if (!USER) return; let isAd = USER.perfil === 'ADMIN'; let grid = document.getElementById('main-grid-container'); if (isAd) { document.getElementById('lbl-titulo-sessao').innerText = "Monitoramento de Setores"; } else { document.getElementById('lbl-titulo-sessao').innerText = "Meus Pedidos Históricos"; } grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Renderizando Painel...</div>`; google.script.run.withSuccessHandler(res => { if (res.sucesso) { SYSTEM_INFO_CACHE = res.system; atualizarBannerPrazo(res.system.inicio, res.system.fim, res.system.isLocked, res.system.isAuto); MEUS_PEDIDOS_CACHE = res.dados; if (isAd) { renderizarDashboardAdmin(); } else { grid.innerHTML = ""; let mesAtual = new Date().getMonth() + 1; let anoAtual = new Date().getFullYear(); renderizarKPIs(false, mesAtual, anoAtual, [USER.setor]); let pedidosCrono = [...MEUS_PEDIDOS_CACHE].reverse(); pedidosCrono.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${p.reqTotvs}</span>` : p.id; grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${p.id}')"><div class="card-header"><span class="card-month">${mesStr}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${p.status}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${p.motivo}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">event</span> Registrado em: ${p.data.split(' ')[0]}</div></div>`; }); if (!SYSTEM_INFO_CACHE.isLocked) grid.innerHTML += `<div class="order-card add-order-card" onclick="abrirModalPedido()"><div class="add-circle"><span class="material-icons" style="font-size: 28px;">add</span></div><div style="font-weight: 800; margin-top: 10px; letter-spacing: 0.5px; color: var(--text-strong);">INICIAR PEDIDO</div><div style="font-size: 11px; opacity: 0.8;">Novo carrinho do mês</div></div>`; if (!SYSTEM_INFO_CACHE.isLocked) { google.script.run.withSuccessHandler(res => { if (res.sucesso) { ULTIMO_PEDIDO_ITENS = res.itens; MES_ULTIMO_PEDIDO = res.mes; } }).obterUltimoPedidoSetor(USER.setor); } } } }).obterMeusPedidos(USER.setor, USER.perfil); }
+    function carregarPedidos() { if (!USER) return; let isAd = USER.perfil === 'ADMIN'; let grid = document.getElementById('main-grid-container'); if (isAd) { document.getElementById('lbl-titulo-sessao').innerText = "Monitoramento de Setores"; } else { document.getElementById('lbl-titulo-sessao').innerText = "Meus Pedidos Históricos"; } grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Renderizando Painel...</div>`; google.script.run.withSuccessHandler(res => { if (res.sucesso) { SYSTEM_INFO_CACHE = res.system; atualizarBannerPrazo(res.system.inicio, res.system.fim, res.system.isLocked, res.system.isAuto); MEUS_PEDIDOS_CACHE = res.dados; if (isAd) { renderizarDashboardAdmin(); } else { grid.innerHTML = ""; let mesAtual = new Date().getMonth() + 1; let anoAtual = new Date().getFullYear(); renderizarKPIs(false, mesAtual, anoAtual, [USER.setor]); let pedidosCrono = [...MEUS_PEDIDOS_CACHE].reverse(); pedidosCrono.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${escHtml(p.id)}')"><div class="card-header"><span class="card-month">${escHtml(mesStr)}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${escHtml(p.status)}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${escHtml(p.motivo)}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">event</span> Registrado em: ${escHtml(p.data.split(' ')[0])}</div></div>`; }); if (!SYSTEM_INFO_CACHE.isLocked) grid.innerHTML += `<div class="order-card add-order-card" onclick="abrirModalPedido()"><div class="add-circle"><span class="material-icons" style="font-size: 28px;">add</span></div><div style="font-weight: 800; margin-top: 10px; letter-spacing: 0.5px; color: var(--text-strong);">INICIAR PEDIDO</div><div style="font-size: 11px; opacity: 0.8;">Novo carrinho do mês</div></div>`; if (!SYSTEM_INFO_CACHE.isLocked) { google.script.run.withSuccessHandler(res => { if (res.sucesso) { ULTIMO_PEDIDO_ITENS = res.itens; MES_ULTIMO_PEDIDO = res.mes; } }).obterUltimoPedidoSetor(USER.setor); } } } }).obterMeusPedidos(USER.setor, USER.perfil); }
     
     function renderizarDashboardAdmin() { 
         let grid = document.getElementById('main-grid-container'); grid.innerHTML = ""; 
@@ -616,11 +804,11 @@
             let corStatus = status === 'PENDENTE' ? 'var(--accent)' : (status === 'APROVADO' ? 'var(--success)' : (status === 'PENDENTE ENVIO' ? 'var(--danger)' : '#a1a1aa')); 
             let bgStatus = status === 'PENDENTE' ? '#fef3c7' : (status === 'APROVADO' ? '#d1fae5' : (status === 'PENDENTE ENVIO' ? '#fee2e2' : '#f4f4f5')); 
             
-            grid.innerHTML += `<div class="sector-card" onclick="abrirHistoricoSetor('${setor}')"><div class="sector-card-header"><div class="sector-icon" style="color: ${corStatus}; background: ${bgStatus};"><span class="material-icons">domain</span></div><div style="flex-grow: 1;"><div class="sector-name">${setor}</div><div style="font-size: 10px; color: var(--text-muted); font-weight: 600;">Total: ${pedidosDoSetor.length}</div></div><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 8px; border-radius: 6px; font-size: 9px; font-weight: 800; text-transform: uppercase;">${status}</span></div><div class="sector-body"><div class="sector-info-row"><span>Última Compra:</span><span style="color: var(--text-strong); font-weight: 700;">${dataUltimo}</span></div></div></div>`; 
+            grid.innerHTML += `<div class="sector-card" onclick="abrirHistoricoSetor('${escHtml(setor)}')"><div class="sector-card-header"><div class="sector-icon" style="color: ${corStatus}; background: ${bgStatus};"><span class="material-icons">domain</span></div><div style="flex-grow: 1;"><div class="sector-name">${escHtml(setor)}</div><div style="font-size: 10px; color: var(--text-muted); font-weight: 600;">Total: ${pedidosDoSetor.length}</div></div><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 8px; border-radius: 6px; font-size: 9px; font-weight: 800; text-transform: uppercase;">${escHtml(status)}</span></div><div class="sector-body"><div class="sector-info-row"><span>Última Compra:</span><span style="color: var(--text-strong); font-weight: 700;">${escHtml(dataUltimo)}</span></div></div></div>`; 
         }); 
     }
     
-    function abrirHistoricoSetor(nomeSetor) { document.getElementById('lbl-historico-setor').innerText = nomeSetor; let pedidosDoSetor = [...MEUS_PEDIDOS_CACHE].filter(p => p.setor === nomeSetor).reverse(); let grid = document.getElementById('grid-historico-admin'); grid.innerHTML = ''; if (pedidosDoSetor.length === 0) { grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">O setor ${nomeSetor} não possui pedidos registrados.</div>`; } else { pedidosDoSetor.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let nomeGestorSeguro = p.gestor ? p.gestor.split(' ')[0] : 'N/I'; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${p.reqTotvs}</span>` : p.id; grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${p.id}')"><div class="card-header"><span class="card-month">${mesStr}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${p.status}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${p.motivo}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">person</span> Gestor: ${nomeGestorSeguro}</div></div>`; }); } document.getElementById('modal-historico-setor').style.display = 'flex'; }
+    function abrirHistoricoSetor(nomeSetor) { document.getElementById('lbl-historico-setor').innerText = nomeSetor; let pedidosDoSetor = [...MEUS_PEDIDOS_CACHE].filter(p => p.setor === nomeSetor).reverse(); let grid = document.getElementById('grid-historico-admin'); grid.innerHTML = ''; if (pedidosDoSetor.length === 0) { grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">O setor ${escHtml(nomeSetor)} não possui pedidos registrados.</div>`; } else { pedidosDoSetor.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let nomeGestorSeguro = p.gestor ? p.gestor.split(' ')[0] : 'N/I'; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${escHtml(p.id)}')"><div class="card-header"><span class="card-month">${escHtml(mesStr)}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${escHtml(p.status)}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${escHtml(p.motivo)}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">person</span> Gestor: ${escHtml(nomeGestorSeguro)}</div></div>`; }); } document.getElementById('modal-historico-setor').style.display = 'flex'; }
     function atualizarBannerPrazo(i, f, isLocked, isAuto) { let btnNavNovo = document.getElementById('nav-btn-novo'); let isAdmin = USER.perfil === 'ADMIN'; if (isLocked && !isAdmin) { if(btnNavNovo) btnNavNovo.style.display = 'none'; } else { if(btnNavNovo) btnNavNovo.style.display = 'flex'; } }
     function abrirModalConfig() { document.getElementById('modal-config').style.display = 'flex'; google.script.run.withSuccessHandler(res => { let chk = document.getElementById('chk-auto'); chk.checked = res.isAuto; document.getElementById('config-inicio').value = res.inicio || ""; document.getElementById('config-fim').value = res.fim || ""; toggleAutoMode(); }).getPrazoSistema(); }
     function toggleAutoMode() { let isAuto = document.getElementById('chk-auto').checked; let ini = document.getElementById('config-inicio'); let fim = document.getElementById('config-fim'); if(isAuto) { ini.disabled = true; fim.disabled = true; } else { ini.disabled = false; fim.disabled = false; } }
@@ -629,7 +817,7 @@
     function abrirDetalhes(idPedido) { 
        let p = MEUS_PEDIDOS_CACHE.find(x => x.id === idPedido); if(!p) return; 
        document.getElementById('modal-detalhes').style.display = 'flex'; 
-       document.getElementById('detalhe-id').innerHTML = p.reqTotvs ? `<span style="color: var(--success); font-size: 16px;">REQ: ${p.reqTotvs}</span>` : p.id; 
+       document.getElementById('detalhe-id').innerHTML = p.reqTotvs ? `<span style="color: var(--success); font-size: 16px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); 
        document.getElementById('detalhe-data').innerText = p.data; document.getElementById('detalhe-motivo').innerText = p.motivo; 
        
        let boxObsAdmin = document.getElementById('box-obs-admin'); if (p.obsAdmin && p.obsAdmin.trim() !== "") { boxObsAdmin.style.display = 'block'; document.getElementById('detalhe-obs-admin').innerText = p.obsAdmin; } else { boxObsAdmin.style.display = 'none'; } 
@@ -648,7 +836,7 @@
        let divFocal = document.getElementById('painel-focal-acoes');
        if(isFocalEditable) {
            divFocal.style.display = 'flex'; divFocal.style.gap = '10px'; divFocal.style.justifyContent = 'flex-end';
-           divFocal.innerHTML = `<button class="btn-sec" style="color: var(--danger); border-color: var(--danger); padding: 8px 15px; background: #fef2f2;" onclick="excluirMeuPedido('${p.id}')"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">delete_forever</span> CANCELAR PEDIDO</button><button class="btn-add" style="background: var(--info); padding: 8px 15px;" onclick="abrirEdicao('${p.id}')"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">edit</span> EDITAR PEDIDO</button>`;
+           divFocal.innerHTML = `<button class="btn-sec" style="color: var(--danger); border-color: var(--danger); padding: 8px 15px; background: #fef2f2;" onclick="excluirMeuPedido('${escHtml(p.id)}')"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">delete_forever</span> CANCELAR PEDIDO</button><button class="btn-add" style="background: var(--info); padding: 8px 15px;" onclick="abrirEdicao('${escHtml(p.id)}')"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">edit</span> EDITAR PEDIDO</button>`;
        } else { divFocal.style.display = 'none'; }
 
        let tb = document.getElementById('tb-detalhes-itens'); tb.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Buscando itens...</td></tr>`; 
@@ -664,7 +852,7 @@
           
           google.script.run.withSuccessHandler(res => { 
              if (res.sucesso) { 
-                if (res.requisicao && res.requisicao !== "") { p.reqTotvs = res.requisicao; document.getElementById('detalhe-id').innerHTML = `<span style="color: var(--success); font-size: 16px;">REQ: ${res.requisicao}</span>`; }
+                if (res.requisicao && res.requisicao !== "") { p.reqTotvs = res.requisicao; document.getElementById('detalhe-id').innerHTML = `<span style="color: var(--success); font-size: 16px;">REQ: ${escHtml(res.requisicao)}</span>`; }
                 let step = res.currentStep; let fillWidth = ((step - 1) / 4) * 100; 
                 boxProgress.innerHTML = `<div class="progress-wrapper"><div class="progress-bar-container"><div class="progress-line-bg"></div><div class="progress-line-fill" style="width: ${fillWidth}%;"></div><div class="progress-step ${step > 1 ? 'completed' : (step === 1 ? 'active' : '')}"><div class="step-circle"><span class="material-icons">${step > 1 ? 'check' : 'edit_document'}</span></div><div class="step-label">Solicitado</div></div><div class="progress-step ${step > 2 ? 'completed' : (step === 2 ? 'active' : '')}"><div class="step-circle"><span class="material-icons">${step > 2 ? 'check' : (step === 2 ? 'admin_panel_settings' : 'horizontal_rule')}</span></div><div class="step-label">Aprovação</div></div><div class="progress-step ${step > 3 ? 'completed' : (step === 3 ? 'active' : '')}"><div class="step-circle"><span class="material-icons">${step > 3 ? 'check' : (step === 3 ? 'shopping_cart' : 'horizontal_rule')}</span></div><div class="step-label">Compras</div></div><div class="progress-step ${step > 4 ? 'completed' : (step === 4 ? 'active' : '')}"><div class="step-circle"><span class="material-icons">${step > 4 ? 'check' : (step === 4 ? 'local_shipping' : 'horizontal_rule')}</span></div><div class="step-label">Fornecedor</div></div><div class="progress-step ${step === 5 ? 'completed' : ''}"><div class="step-circle"><span class="material-icons">${step === 5 ? 'inventory_2' : 'horizontal_rule'}</span></div><div class="step-label">Entregue</div></div></div></div>`; 
                 
@@ -674,18 +862,19 @@
                       let clsCard = isAberto ? 'aberto' : 'concluido'; let iconPack = isAberto ? 'local_shipping' : 'inventory_2'; 
                       let isGestor = USER.perfil !== 'ADMIN'; 
                       
-                      let htmlAcao = ""; 
-                      if (pacote.linkNf !== "") { htmlAcao = `<div style="padding: 10px; background: #d1fae5; border: 1px solid var(--success); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;"><span style="color: #065f46; font-weight: 700; font-size: 12px; display:flex; align-items:center; gap:5px;"><span class="material-icons" style="font-size:16px;">task</span> NF Anexada</span><a href="${pacote.linkNf}" target="_blank" class="btn-add" style="background: var(--success); padding: 6px 12px; font-size: 11px; text-decoration:none;">Visualizar PDF</a></div>`; } 
-                      else if (!isAberto && isGestor) { htmlAcao = `<div class="nf-upload-area"><input type="file" id="file-nf-${index}" style="flex: 1; padding: 6px; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; background: #f4f4f5; color: var(--text-strong);" accept=".pdf,image/png,image/jpeg"><button class="btn-add" style="padding: 6px 12px; font-size: 11px;" onclick="enviarNotaFiscal('${p.id}', '${pacote.chave}', ${index})"><span class="material-icons" style="font-size: 14px;">upload</span> Enviar NF</button></div>`; } 
-                      else if (isAberto && isGestor) { htmlAcao = `<button class="btn-sec" style="width: 100%; font-size: 11px; padding: 8px; border-style: dashed; margin-top: 10px;" onclick="forcarRecebimento('${p.id}', '${pacote.chave}')"><span class="material-icons" style="font-size: 14px;">front_hand</span> Este pacote já chegou? Clique aqui para habilitar a NF.</button>`; } 
+                      let htmlAcao = "";
+                      const safeNfUrl = safeUrl(pacote.linkNf);
+                      if (safeNfUrl !== "") { htmlAcao = `<div style="padding: 10px; background: #d1fae5; border: 1px solid var(--success); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;"><span style="color: #065f46; font-weight: 700; font-size: 12px; display:flex; align-items:center; gap:5px;"><span class="material-icons" style="font-size:16px;">task</span> NF Anexada</span><a href="${escHtml(safeNfUrl)}" target="_blank" rel="noopener noreferrer" class="btn-add" style="background: var(--success); padding: 6px 12px; font-size: 11px; text-decoration:none;">Visualizar PDF</a></div>`; } 
+                      else if (!isAberto && isGestor) { htmlAcao = `<div class="nf-upload-area"><input type="file" id="file-nf-${index}" style="flex: 1; padding: 6px; font-size: 11px; border: 1px solid var(--border); border-radius: 4px; background: #f4f4f5; color: var(--text-strong);" accept=".pdf,image/png,image/jpeg"><button class="btn-add" style="padding: 6px 12px; font-size: 11px;" onclick="enviarNotaFiscal('${escHtml(p.id)}', '${escHtml(pacote.chave)}', ${index})"><span class="material-icons" style="font-size: 14px;">upload</span> Enviar NF</button></div>`; } 
+                      else if (isAberto && isGestor) { htmlAcao = `<button class="btn-sec" style="width: 100%; font-size: 11px; padding: 8px; border-style: dashed; margin-top: 10px;" onclick="forcarRecebimento('${escHtml(p.id)}', '${escHtml(pacote.chave)}')"><span class="material-icons" style="font-size: 14px;">front_hand</span> Este pacote já chegou? Clique aqui para habilitar a NF.</button>`; } 
                       
-                      let listaItensHtml = (pacote.itensDaLista || []).map(it => `<li style="font-size: 11px; color: var(--text); margin-bottom: 4px; font-weight:500;">${it}</li>`).join(''); 
-                      let btnDetalhes = `<button class="btn-sec" style="padding: 4px 8px; font-size: 10px; background: #ffffff;" onclick="let el = document.getElementById('itens-${pacote.chave}'); el.style.display = el.style.display === 'none' ? 'block' : 'none'">Ver itens <span class="material-icons" style="font-size:12px; vertical-align:middle;">expand_more</span></button>`; 
+                      let listaItensHtml = (pacote.itensDaLista || []).map(it => `<li style="font-size: 11px; color: var(--text); margin-bottom: 4px; font-weight:500;">${escHtml(it)}</li>`).join(''); 
+                      let btnDetalhes = `<button class="btn-sec" style="padding: 4px 8px; font-size: 10px; background: #ffffff;" onclick="let el = document.getElementById('itens-${escHtml(pacote.chave)}'); el.style.display = el.style.display === 'none' ? 'block' : 'none'">Ver itens <span class="material-icons" style="font-size:12px; vertical-align:middle;">expand_more</span></button>`; 
                       
-                      boxTimeline.innerHTML += `<div class="timeline-card ${clsCard}"><div style="display: flex; justify-content: space-between; align-items: flex-start;"><div class="timeline-info"><h4><span class="material-icons" style="font-size: 16px;">${iconPack}</span> Pacote: ${pacote.fornecedor}</h4><p><strong>Pedido TOTVS:</strong> ${pacote.pedidoTotvs}</p><p><strong>Previsão de Entrega:</strong> ${pacote.previsao}</p><p><strong>Status TOTVS:</strong> <span style="color: ${isAberto ? 'var(--accent)' : 'var(--success)'}; font-weight:700;">${pacote.status}</span></p></div><div>${btnDetalhes}</div></div><div id="itens-${pacote.chave}" style="display: none; margin-top: 15px; background: #ffffff; padding: 12px; border-radius: 8px; border: 1px solid var(--border);"><strong style="font-size: 10px; text-transform: uppercase; color: var(--info); letter-spacing: 0.5px;">Produtos deste pacote:</strong><ul style="margin: 8px 0 0 0; padding-left: 20px;">${listaItensHtml}</ul></div><div style="width: 100%; margin-top: 10px;">${htmlAcao}</div></div>`; 
+                      boxTimeline.innerHTML += `<div class="timeline-card ${clsCard}"><div style="display: flex; justify-content: space-between; align-items: flex-start;"><div class="timeline-info"><h4><span class="material-icons" style="font-size: 16px;">${iconPack}</span> Pacote: ${escHtml(pacote.fornecedor)}</h4><p><strong>Pedido TOTVS:</strong> ${escHtml(pacote.pedidoTotvs)}</p><p><strong>Previsão de Entrega:</strong> ${escHtml(pacote.previsao)}</p><p><strong>Status TOTVS:</strong> <span style="color: ${isAberto ? 'var(--accent)' : 'var(--success)'}; font-weight:700;">${escHtml(pacote.status)}</span></p></div><div>${btnDetalhes}</div></div><div id="itens-${escHtml(pacote.chave)}" style="display: none; margin-top: 15px; background: #ffffff; padding: 12px; border-radius: 8px; border: 1px solid var(--border);"><strong style="font-size: 10px; text-transform: uppercase; color: var(--info); letter-spacing: 0.5px;">Produtos deste pacote:</strong><ul style="margin: 8px 0 0 0; padding-left: 20px;">${listaItensHtml}</ul></div><div style="width: 100%; margin-top: 10px;">${htmlAcao}</div></div>`; 
                    }); 
                 } else if (step >= 2 && step < 5) { boxTimeline.innerHTML = `<div style="text-align: center; padding: 15px; color: var(--info); font-style: italic; border: 1px dashed rgba(2, 132, 199, 0.3); border-radius: 8px; font-weight:600;">Aprovado. Aguardando o TOTVS.</div>`; } 
-             } else { boxProgress.innerHTML = `<div style="color: var(--danger); text-align: center; padding: 10px; font-weight: 600;">${res.msg}</div>`; } 
+             } else { boxProgress.innerHTML = `<div style="color: var(--danger); text-align: center; padding: 10px; font-weight: 600;">${escHtml(res.msg)}</div>`; } 
           }).buscarTimelineTOTVS(p.id); 
        } else { boxLogistica.style.display = 'none'; } 
     }
@@ -696,9 +885,10 @@
         if (ITENS_DETALHE_CACHE.length === 0) { tb.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--danger); padding: 20px;">Lista vazia.</td></tr>`; return; } 
 
         ITENS_DETALHE_CACHE.forEach((item, index) => { 
-            let nomeProduto = item.descricao || item.produto || item.nome || "Item Sem Nome";
-            let unid = item.unidade ? `(${item.unidade})` : "";
-            let btnLink = item.link ? `<a href="${item.link}" target="_blank" style="color: var(--info);"><span class="material-icons" style="font-size: 18px;">link</span></a>` : `<span style="color: var(--text-muted);">-</span>`; 
+            let nomeProduto = escHtml(item.descricao || item.produto || item.nome || "Item Sem Nome");
+            let unid = item.unidade ? `(${escHtml(item.unidade)})` : "";
+            let linkSeguro = safeUrl(item.link);
+            let btnLink = linkSeguro ? `<a href="${escHtml(linkSeguro)}" target="_blank" rel="noopener noreferrer" style="color: var(--info);"><span class="material-icons" style="font-size: 18px;">link</span></a>` : `<span style="color: var(--text-muted);">-</span>`; 
             
             let isRecusado = (item.qtde == 0);
             let styleRecusado = isRecusado ? 'text-decoration: line-through; color: var(--danger); opacity: 0.6;' : '';
@@ -712,11 +902,11 @@
                     
                 let qtdeInput = isRecusado ? 
                     `<span style="color: var(--danger); font-weight: bold; font-size: 11px; text-transform: uppercase;">Recusado</span>` :
-                    `<input type="number" value="${item.qtde}" min="1" style="width: 70px; padding: 6px; text-align: center;" onchange="atualizarQtdeAdmin(${index}, this.value)">`;
+                    `<input type="number" value="${parseInt(item.qtde, 10) || 1}" min="1" style="width: 70px; padding: 6px; text-align: center;" onchange="atualizarQtdeAdmin(${index}, this.value)">`;
 
                 tr.innerHTML = `<td style="text-align: center; vertical-align: middle;">${btnAcao}</td><td style="${styleRecusado}"><strong>${nomeProduto}</strong> <span style="font-size:10px; color:var(--text-muted);">${unid}</span></td><td style="text-align: center;">${qtdeInput}</td><td style="text-align: center;">${btnLink}</td>`; 
             } else { 
-                let qtdeLabel = isRecusado ? `<span style="color: var(--danger); font-weight: bold; font-size: 11px; text-transform: uppercase;">Recusado</span>` : item.qtde;
+                let qtdeLabel = isRecusado ? `<span style="color: var(--danger); font-weight: bold; font-size: 11px; text-transform: uppercase;">Recusado</span>` : escHtml(item.qtde);
                 tr.innerHTML = `<td style="${styleRecusado}"><strong>${nomeProduto}</strong> <span style="font-size:10px; color:var(--text-muted);">${unid}</span></td><td style="text-align: center; font-weight: bold;">${qtdeLabel}</td><td style="text-align: center;">${btnLink}</td>`; 
             } 
             tb.appendChild(tr); 
@@ -860,7 +1050,7 @@
         if (CARRINHO_ATUAL.length === 0) { 
             tb.innerHTML = `<tr><td colspan="3" style="text-align: center; color: var(--text-muted); padding: 15px; font-style: italic; font-weight:600;">Carrinho Vazio.</td></tr>`; 
         } else { 
-            CARRINHO_ATUAL.forEach((item, index) => { tb.innerHTML += `<tr><td style="text-align: center;"><button class="btn-icon" style="color: var(--danger); margin: 0 auto;" onclick="removerDoCarrinho(${index})"><span class="material-icons">delete</span></button></td><td>${item.descricao}</td><td style="text-align: center; font-weight: bold; color: var(--text-strong);">${item.qtde}</td></tr>`; }); 
+            CARRINHO_ATUAL.forEach((item, index) => { tb.innerHTML += `<tr><td style="text-align: center;"><button class="btn-icon" style="color: var(--danger); margin: 0 auto;" onclick="removerDoCarrinho(${index})"><span class="material-icons">delete</span></button></td><td>${escHtml(item.descricao)}</td><td style="text-align: center; font-weight: bold; color: var(--text-strong);">${escHtml(item.qtde)}</td></tr>`; }); 
         } 
         document.getElementById('lbl-total-itens').innerText = CARRINHO_ATUAL.length; 
     }
@@ -872,7 +1062,7 @@
         if (!motivoGeral) return Swal.fire('Atenção', 'Informe o Motivo.', 'warning'); 
         
         let qtdeAntigaMap = {}; ULTIMO_PEDIDO_ITENS.forEach(i => { qtdeAntigaMap[i.descricao] = (qtdeAntigaMap[i.descricao] || 0) + parseInt(i.qtde); }); 
-        let msgAumento = []; CARRINHO_ATUAL.forEach(itemAtual => { let qtdeAntiga = qtdeAntigaMap[itemAtual.descricao]; if (qtdeAntiga !== undefined && parseInt(itemAtual.qtde) > qtdeAntiga) { msgAumento.push(`• ${itemAtual.descricao}`); } }); 
+        let msgAumento = []; CARRINHO_ATUAL.forEach(itemAtual => { let qtdeAntiga = qtdeAntigaMap[itemAtual.descricao]; if (qtdeAntiga !== undefined && parseInt(itemAtual.qtde) > qtdeAntiga) { msgAumento.push(`• ${escHtml(itemAtual.descricao)}`); } }); 
         
         if (msgAumento.length > 0 && obsGestor === '') { 
             return Swal.fire({ title: 'Justificativa Obrigatória', html: `<div style="text-align:left; font-size:14px; margin-bottom:15px; color: var(--text-strong);">Aumento detectado:</div><div style="text-align:left; font-size:13px; color:var(--accent); margin-bottom:15px; font-weight:600;\">${msgAumento.join('<br>')}</div><div style="text-align:left; font-size:14px; font-weight:bold; color: var(--text-strong);\">Preencha o campo de "Observações" explicando o motivo do aumento.</div>`, icon: 'warning' }); 
@@ -898,7 +1088,6 @@
         let pedidosAlvo = [];
         if (modoOuId === 'GLOBAL') {
             let mesAtual = new Date().getMonth() + 1; let anoAtual = new Date().getFullYear(); 
-            // Agora pega todos os pedidos do mês atual, sem importar o status.
             pedidosAlvo = MEUS_PEDIDOS_CACHE.filter(p => p.data.includes(`/${String(mesAtual).padStart(2, '0')}/${anoAtual}`));
             if (pedidosAlvo.length === 0) return Swal.fire('Aviso', 'Nenhum pedido encontrado na leva deste mês.', 'info');
         } else {
@@ -911,29 +1100,111 @@
         let promessasItens = pedidosAlvo.map(ped => new Promise((resolve) => { google.script.run.withSuccessHandler(res => { resolve({ pedido: ped, itens: res.dados || [] }); }).obterDetalhesPedido(ped.id); }) );
 
         Promise.all(promessasItens).then(resultados => {
-            let htmlPrint = `<html><head><title>Exportação TOTVS - WFS Compras</title><style>body { font-family: Arial, sans-serif; margin: 20px; font-size: 12px; } table { width: 100%; border-collapse: collapse; margin-bottom: 30px; } th { background-color: #003366; color: white; padding: 8px; text-align: left; border: 1px solid #a1a1aa; font-weight: bold; } td { padding: 6px 8px; border: 1px solid #d4d4d8; color: #333; } .setor-title { font-size: 16px; font-weight: bold; margin-bottom: 10px; color: #b91c1c; text-transform: uppercase; border-bottom: 2px solid #b91c1c; padding-bottom: 5px;} @media print { button, .no-print { display: none; } } </style></head><body><div style="margin-bottom: 20px;" class="no-print"><button onclick="window.print()" style="padding: 10px 20px; background: #003366; color: white; border: none; cursor: pointer; font-weight: bold; border-radius: 4px;">🖨️ IMPRIMIR / GERAR PDF</button><p style="color: #666; font-style: italic;">Dica: Selecione a tabela abaixo e copie (Ctrl+C) para colar no Excel (Ctrl+V).</p></div>`;
-
+            let htmlTables = '';
             resultados.forEach(res => {
                 let temItemAprovado = res.itens.some(it => it.qtde > 0);
-                if(!temItemAprovado) return;
+                if (!temItemAprovado) return;
 
-                htmlPrint += `<div class="setor-title">SETOR: ${res.pedido.setor} | GESTOR: ${res.pedido.gestor} | STATUS: ${res.pedido.status}</div>`;
-                htmlPrint += `<table><thead><tr><th style="width: 40%;">Descrição</th><th style="width: 10%;">Unidade</th><th style="width: 10%; text-align:center;">Qtde</th><th style="width: 25%;">Motivo da Compra</th><th style="width: 15%;">Link da Compra</th></tr></thead><tbody>`;
-                
+                htmlTables += `<div style="font-size: 15px; font-weight: bold; margin-bottom: 10px; color: #b91c1c; text-transform: uppercase; border-bottom: 2px solid #b91c1c; padding-bottom: 5px;">SETOR: ${escHtml(res.pedido.setor)} | GESTOR: ${escHtml(res.pedido.gestor)} | STATUS: ${escHtml(res.pedido.status)}</div>`;
+                htmlTables += `<table style="width: 100%; border-collapse: collapse; margin-bottom: 25px; font-family: Arial, sans-serif; font-size: 12px;"><thead><tr><th style="background-color: #003366; color: white; padding: 8px; text-align: left; border: 1px solid #a1a1aa; width: 40%;">Descrição</th><th style="background-color: #003366; color: white; padding: 8px; text-align: left; border: 1px solid #a1a1aa; width: 10%;">Unidade</th><th style="background-color: #003366; color: white; padding: 8px; text-align: center; border: 1px solid #a1a1aa; width: 10%;">Qtde</th><th style="background-color: #003366; color: white; padding: 8px; text-align: left; border: 1px solid #a1a1aa; width: 25%;">Motivo da Compra</th><th style="background-color: #003366; color: white; padding: 8px; text-align: left; border: 1px solid #a1a1aa; width: 15%;">Link da Compra</th></tr></thead><tbody>`;
+
                 res.itens.forEach(it => {
-                    if (it.qtde == 0) return; 
-                    
-                    let nome = it.descricao || it.id_produto || ""; let descLimpa = nome; let unidLimpa = "UNI";
-                    if (nome.includes('(') && nome.includes(')')) { descLimpa = nome.substring(0, nome.lastIndexOf('(')).trim(); unidLimpa = nome.substring(nome.lastIndexOf('(') + 1, nome.lastIndexOf(')')).trim(); }
-                    htmlPrint += `<tr><td>${descLimpa}</td><td>${unidLimpa}</td><td style="text-align:center;">${it.qtde}</td><td>${res.pedido.motivo.toUpperCase()}</td><td>${it.link || '-'}</td></tr>`;
+                    if (it.qtde == 0) return;
+                    let nome = it.descricao || it.id_produto || "";
+                    let descLimpa = nome;
+                    let unidLimpa = "UNI";
+                    if (nome.includes('(') && nome.includes(')')) {
+                        descLimpa = nome.substring(0, nome.lastIndexOf('(')).trim();
+                        unidLimpa = nome.substring(nome.lastIndexOf('(') + 1, nome.lastIndexOf(')')).trim();
+                    }
+                    htmlTables += `<tr><td style="padding: 6px 8px; border: 1px solid #d4d4d8; color: #333;">${escHtml(descLimpa)}</td><td style="padding: 6px 8px; border: 1px solid #d4d4d8; color: #333;">${escHtml(unidLimpa)}</td><td style="padding: 6px 8px; border: 1px solid #d4d4d8; color: #333; text-align:center;">${escHtml(it.qtde)}</td><td style="padding: 6px 8px; border: 1px solid #d4d4d8; color: #333;">${escHtml(res.pedido.motivo.toUpperCase())}</td><td style="padding: 6px 8px; border: 1px solid #d4d4d8; color: #333;">${escHtml(it.link || '-')}</td></tr>`;
                 });
-                htmlPrint += `</tbody></table>`;
+                htmlTables += `</tbody></table>`;
             });
-            htmlPrint += `</body></html>`;
             Swal.close();
-            
-            let win = window.open('', '_blank'); win.document.write(htmlPrint); win.document.close();
+
+            if (!htmlTables) {
+                return Swal.fire('Aviso', 'Nenhum item ativo encontrado para exportação.', 'info');
+            }
+            document.getElementById('print-totvs-body').innerHTML = htmlTables;
+            document.getElementById('modal-print-totvs').style.display = 'flex';
         });
+    }
+
+    function carregarCentralNF() {
+        let tb = document.getElementById('tb-nfs-admin');
+        tb.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 20px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Carregando notas fiscais...</td></tr>`;
+        google.script.run.withSuccessHandler(res => {
+            if (res.sucesso) {
+                NFS_CACHE = res.dados || [];
+                localStorage.setItem('erp_nfs_vistas', String(NFS_CACHE.length));
+                document.getElementById('badge-menu-nfs').style.display = 'none';
+                renderizarTabelaNFs();
+            }
+        }).listarTodasNotasFiscais();
+    }
+
+    function renderizarTabelaNFs() {
+        let tb = document.getElementById('tb-nfs-admin');
+        let filtro = document.getElementById('filtro-nfs-admin').value;
+        let lista = filtro === 'TODOS' ? NFS_CACHE : NFS_CACHE.filter(n => n.setor === filtro);
+        tb.innerHTML = '';
+        if (lista.length === 0) {
+            tb.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 30px; font-style: italic;">Nenhuma nota fiscal anexada.</td></tr>`;
+            return;
+        }
+        lista.forEach(nf => {
+            const href = safeUrl(nf.link);
+            const btn = href ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer" class="btn-add" style="display:inline-flex; padding: 6px 12px; font-size: 11px; text-decoration: none;"><span class="material-icons" style="font-size: 14px;">download</span> Abrir NF</a>` : '-';
+            tb.innerHTML += `<tr><td style="font-family: monospace; font-weight: bold; color: var(--info);">${escHtml(nf.idDisplay)}</td><td>${escHtml(nf.setor)}</td><td>${escHtml(nf.gestor)}</td><td>${escHtml(nf.pacote)}</td><td style="text-align: center;">${btn}</td></tr>`;
+        });
+    }
+
+    function forcarRecebimento(idPedido, chavePacote) {
+        Swal.fire({
+            title: 'Confirmar Recebimento?',
+            text: 'Deseja marcar este pacote como recebido para liberar o envio da Nota Fiscal?',
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonColor: '#10b981',
+            confirmButtonText: 'Sim, recebido'
+        }).then(result => {
+            if (result.isConfirmed) {
+                Swal.fire({ title: 'Atualizando...', didOpen: () => Swal.showLoading() });
+                google.script.run.withSuccessHandler(res => {
+                    if (res.sucesso) {
+                        Swal.fire('Confirmado!', 'Envio de NF habilitado.', 'success');
+                        abrirDetalhes(idPedido);
+                    } else {
+                        Swal.fire('Erro', res.erro || 'Falha ao atualizar.', 'error');
+                    }
+                }).forcarRecebimentoManual(idPedido, chavePacote);
+            }
+        });
+    }
+
+    function enviarNotaFiscal(idPedido, chavePacote, index) {
+        let input = document.getElementById('file-nf-' + index);
+        if (!input || !input.files || !input.files[0]) {
+            return Swal.fire('Atenção', 'Selecione um arquivo (PDF, PNG ou JPG) antes de enviar.', 'warning');
+        }
+        let file = input.files[0];
+        let reader = new FileReader();
+        Swal.fire({ title: 'Enviando NF...', didOpen: () => Swal.showLoading() });
+        reader.onload = function (e) {
+            let result = e.target.result || '';
+            let base64Data = result.includes(',') ? result.split(',')[1] : result;
+            google.script.run.withSuccessHandler(res => {
+                if (res.sucesso) {
+                    Swal.fire('Sucesso!', 'Nota Fiscal anexada com sucesso.', 'success');
+                    abrirDetalhes(idPedido);
+                    verificarNovasNFs();
+                } else {
+                    Swal.fire('Erro', res.erro || 'Falha no envio.', 'error');
+                }
+            }).salvarArquivoNF(idPedido, chavePacote, base64Data, file.name, file.type || 'application/pdf');
+        };
+        reader.readAsDataURL(file);
     }
   </script>
 </body>
