@@ -19,8 +19,8 @@ import { createGoogleSheetsStore, isGoogleSheetsConfigured } from './googleSheet
 import { createMemoryStore } from './memoryStore.js';
 
 const DEFAULT_SETORES = [
-  'SETOR 01', 'SETOR 02', 'SETOR 03', 'SETOR 04', 'SETOR 05', 'SETOR 06',
-  'SETOR 07', 'SETOR 08', 'SETOR 09', 'SETOR 10', 'SETOR 11', 'SETOR 12'
+  'GERENCIA', 'SEGURANÇA', 'PASSAGEIROS', 'CEOP WIDE', 'CEOP 310',
+  'CANAL', 'RAMPA NARROW', 'RAMPA WIDE', 'CARGAS', 'LIMPEZA', 'ESTEIRA', 'CML'
 ];
 
 function getSetoresList(env) {
