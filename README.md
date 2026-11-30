@@ -2,15 +2,15 @@
 
 Plataforma web para orquestrar requisições de materiais, fluxo de aprovações, rastreamento de entregas TOTVS, central de Notas Fiscais, chat interno e indicadores BI.
 
-## Arquitetura (GitHub + Cloudflare Pages + Google Sheets)
+## Arquitetura (GitHub + Cloudflare Workers + Google Sheets)
 
-- **Front-end (`public/index.html`)**: Interface preservada integralmente (mesma paleta, tipografia, modais, gráficos Chart.js e fluxos de usuário), servida via Cloudflare Pages ou Express local.
-- **Back-end unificado (`src/backend/`)**: Compatível tanto com **Cloudflare Pages Functions** (`functions/api/*`) quanto com **Node.js/Express** (`server.js`) sem dependências externas pesadas.
+- **Front-end (`public/index.html`)**: Interface preservada integralmente (mesma paleta, tipografia, modais, gráficos Chart.js e fluxos de usuário), servida via Cloudflare Workers Static Assets (`public/`) ou Express local.
+- **Back-end unificado (`src/worker.js` + `src/backend/`)**: Compatível com **Cloudflare Workers** (`npx wrangler deploy`) e **Node.js/Express** (`server.js`) sem dependências externas pesadas.
 - **Banco de Dados (`Google Sheets API v4` + `Google Drive API v3`)**: Conecta-se diretamente às abas `DB_PEDIDOS`, `DB_ITENS`, `DB_NOTIFICACOES`, `DB_CONFIG`, `CATALOGO` e `TODO PROCESSO` via Service Account. Quando as credenciais do Google ainda não estão configuradas, opera automaticamente com armazenamento em memória para testes.
 
 ## Variáveis de Ambiente / Cloudflare Secrets
 
-Configure no Cloudflare Pages (**Settings > Environment variables / Secrets**) ou no ambiente local:
+Configure no painel do Cloudflare (**Settings > Variables and Secrets**) ou no ambiente local:
 
 - `GOOGLE_SERVICE_ACCOUNT_EMAIL`: E-mail da Service Account do Google Cloud.
 - `GOOGLE_PRIVATE_KEY`: Chave privada PEM da Service Account (`-----BEGIN PRIVATE KEY-----...`).
@@ -24,12 +24,12 @@ Configure no Cloudflare Pages (**Settings > Environment variables / Secrets**) o
 
 > Lembre-se de compartilhar as planilhas e a pasta do Google Drive com o e-mail da `GOOGLE_SERVICE_ACCOUNT_EMAIL` (permissão de Editor).
 
-## Deploy no Cloudflare Pages via GitHub
+## Deploy no Cloudflare via GitHub
 
 1. Envie este repositório para o GitHub.
-2. No painel do Cloudflare Pages, crie um projeto conectado ao repositório.
-3. Defina o diretório de saída de build como `public` (já configurado em `wrangler.toml`, sem comando de build obrigatório).
-4. Adicione as variáveis/secrets acima nas configurações do projeto e realize o deploy.
+2. No painel do Cloudflare (**Workers & Pages > Create > Import a repository**), conecte o repositório.
+3. O deploy padrão (`npx wrangler deploy`) usará automaticamente o `wrangler.toml` (`main = "src/worker.js"` e `assets.directory = "./public"`).
+4. Adicione as variáveis/secrets acima nas configurações do Worker.
 
 ## Execução Local (Node.js)
 

@@ -6,9 +6,9 @@
   "main": "server.js",
   "scripts": {
     "dev": "node server.js",
-    "build": "node --check server.js && node --check src/backend/auth.js && node --check src/backend/dateUtils.js && node --check src/backend/memoryStore.js && node --check src/backend/googleSheetsStore.js && node --check src/backend/core.js && node --check functions/api/rpc/\\[fn\\].js && node --check functions/api/nf/\\[fileId\\].js",
+    "build": "node --check server.js && node --check src/worker.js && node --check src/backend/auth.js && node --check src/backend/dateUtils.js && node --check src/backend/memoryStore.js && node --check src/backend/googleSheetsStore.js && node --check src/backend/core.js",
     "start": "node server.js",
-    "lint": "node --check server.js && node --check src/backend/auth.js && node --check src/backend/dateUtils.js && node --check src/backend/memoryStore.js && node --check src/backend/googleSheetsStore.js && node --check src/backend/core.js"
+    "lint": "node --check server.js && node --check src/worker.js && node --check src/backend/auth.js && node --check src/backend/dateUtils.js && node --check src/backend/memoryStore.js && node --check src/backend/googleSheetsStore.js && node --check src/backend/core.js"
   },
   "dependencies": {
     "express": "^4.21.2"
