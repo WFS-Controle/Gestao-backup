@@ -1,20 +1,22 @@
 const TZ = 'America/Sao_Paulo';
 
+// Criar o formatador é caro; ele é reutilizado em todas as linhas das planilhas.
+const FORMATADOR = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+});
+
 export function getSaoPauloParts(dateInput = new Date()) {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
   if (isNaN(d.getTime())) return null;
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TZ,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  });
   const map = {};
-  for (const part of fmt.formatToParts(d)) {
+  for (const part of FORMATADOR.formatToParts(d)) {
     if (part.type !== 'literal') map[part.type] = part.value;
   }
   if (map.hour === '24') map.hour = '00';

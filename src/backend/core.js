@@ -79,6 +79,16 @@ function buildCatalogMap(catalogoRows) {
   return mapa;
 }
 
+function formatarItem(it, mapaCatalogo) {
+  const nomeSalvo = String(it.id_produto).replace(/'/g, '').trim();
+  return {
+    id_produto: nomeSalvo,
+    descricao: mapaCatalogo[nomeSalvo] || nomeSalvo,
+    qtde: it.qtde,
+    link: it.link || ''
+  };
+}
+
 async function computePrazoSistema(store) {
   const cfg = await store.getConfig();
   const isAuto = cfg.AUTO_MODE === 'true';
@@ -309,6 +319,9 @@ export async function handleRpcRequest({ fnName, args = [], authHeader, env }) {
         return { status: 200, result: { sucesso: false, erro: 'A Janela de Compras já está fechada!' } };
       }
       const itensRaw = Array.isArray(dadosPedido?.itens) ? dadosPedido.itens : [];
+      if (itensRaw.length === 0) {
+        return { status: 200, result: { sucesso: false, erro: 'Adicione ao menos um item.' } };
+      }
       for (const it of itensRaw) {
         if (it.link && !isSafeHttpUrl(it.link)) {
           return { status: 200, result: { sucesso: false, erro: 'Link de referência inválido (use http/https).' } };
@@ -375,16 +388,31 @@ export async function handleRpcRequest({ fnName, args = [], authHeader, env }) {
       const mapaCatalogo = buildCatalogMap(catalogoRows);
       const itensEncontrados = itens
         .filter((it) => String(it.idPedido) === String(idPedido))
-        .map((it) => {
-          const nomeSalvo = String(it.id_produto).replace(/'/g, '').trim();
-          return {
-            id_produto: nomeSalvo,
-            descricao: mapaCatalogo[nomeSalvo] || nomeSalvo,
-            qtde: it.qtde,
-            link: it.link || ''
-          };
-        });
+        .map((it) => formatarItem(it, mapaCatalogo));
       return { status: 200, result: { sucesso: true, dados: itensEncontrados } };
+    } catch (e) {
+      return { status: 200, result: { sucesso: false, erro: e.message } };
+    }
+  }
+
+  // Itens de vários pedidos com uma única leitura de cada aba (exportação TOTVS)
+  if (fnName === 'obterDetalhesPedidos') {
+    try {
+      const ids = new Set((Array.isArray(args[0]) ? args[0] : []).map(String));
+      const [pedidos, catalogoRows, itens] = await Promise.all([
+        store.getPedidos(),
+        store.getCatalogo(),
+        store.getItens()
+      ]);
+      const mapaCatalogo = buildCatalogMap(catalogoRows);
+      const dados = Object.create(null);
+      for (const p of pedidos) {
+        if (ids.has(String(p.id)) && (isAdmin || p.setor === session.setor)) dados[p.id] = [];
+      }
+      for (const it of itens) {
+        if (dados[it.idPedido]) dados[it.idPedido].push(formatarItem(it, mapaCatalogo));
+      }
+      return { status: 200, result: { sucesso: true, dados } };
     } catch (e) {
       return { status: 200, result: { sucesso: false, erro: e.message } };
     }
@@ -446,6 +474,11 @@ export async function handleRpcRequest({ fnName, args = [], authHeader, env }) {
           }))
         : null;
 
+      // Aprovar com lista vazia apagaria todos os itens do pedido
+      if (statusFinal === 'APROVADO' && (!newItens || newItens.length === 0)) {
+        return { status: 200, result: { sucesso: false, erro: 'Lista de itens vazia. Reabra o pedido antes de aprovar.' } };
+      }
+
       const ok = await store.updatePedidoAndReplaceItens(
         payload.idPedido,
         null,
@@ -484,8 +517,8 @@ export async function handleRpcRequest({ fnName, args = [], authHeader, env }) {
       let dadosExt = null;
       try {
         dadosExt = await store.getTotvsProcessRows();
-      } catch {
-        return { status: 200, result: { sucesso: false, msg: 'Erro CADIM.' } };
+      } catch (e) {
+        return { status: 200, result: { sucesso: false, msg: `Erro CADIM: ${e.message}` } };
       }
 
       if (!dadosExt) {

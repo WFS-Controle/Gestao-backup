@@ -19,6 +19,7 @@ export async function onRequestPost(context) {
     }
     return Response.json({ result: out.result }, { status: out.status });
   } catch (err) {
+    console.error('RPC', context.params.fn, err.stack || err.message);
     return Response.json({ error: err.message || 'Erro interno.' }, { status: 500 });
   }
 }

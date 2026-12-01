@@ -522,6 +522,48 @@
     }
 
     (function () {
+      const TEMPO_LIMITE_MS = 45000;
+      const TEMPO_LIMITE_UPLOAD_MS = 120000;
+
+      function mensagemRespostaInvalida(status, corpo) {
+        if (/error code:?\s*1102|exceeded (cpu|resource)/i.test(corpo)) return 'O servidor excedeu o limite de processamento do Cloudflare (erro 1102).';
+        if (status === 404) return 'API não encontrada (HTTP 404). Verifique se o deploy no Cloudflare incluiu o back-end.';
+        return 'Resposta inválida do servidor (HTTP ' + status + ').';
+      }
+
+      async function chamarServidor(fn, args, token) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        const controle = new AbortController();
+        const limite = fn === 'salvarArquivoNF' ? TEMPO_LIMITE_UPLOAD_MS : TEMPO_LIMITE_MS;
+        const timer = setTimeout(() => controle.abort(), limite);
+        let res, corpo;
+        try {
+          res = await fetch('/api/rpc/' + encodeURIComponent(fn), {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify({ args }),
+            signal: controle.signal
+          });
+          corpo = await res.text();
+        } catch (e) {
+          throw new Error(e.name === 'AbortError'
+            ? 'O servidor demorou demais para responder. Atualize a tela e confira se a ação foi concluída antes de repetir.'
+            : 'Falha de conexão com o servidor. Verifique sua internet e tente novamente.');
+        } finally {
+          clearTimeout(timer);
+        }
+        let data;
+        try { data = JSON.parse(corpo); } catch { throw new Error(mensagemRespostaInvalida(res.status, corpo)); }
+        if (res.status === 401 && token) {
+          const erro = new Error('Sua sessão expirou. Faça login novamente.');
+          erro.sessaoExpirada = true;
+          throw erro;
+        }
+        if (!res.ok) throw new Error(data.error || 'Erro no servidor (HTTP ' + res.status + ').');
+        return data.result;
+      }
+
       function createRunner(successHandler, failureHandler) {
         return new Proxy({}, {
           get(_target, prop) {
@@ -535,28 +577,20 @@
               return function () { return createRunner(successHandler, failureHandler); };
             }
             return function (...args) {
-              const headers = { 'Content-Type': 'application/json' };
-              if (AUTH_TOKEN) {
-                headers['Authorization'] = 'Bearer ' + AUTH_TOKEN;
-              }
-              fetch('/api/rpc/' + encodeURIComponent(String(prop)), {
-                method: 'POST',
-                headers: headers,
-                body: JSON.stringify({ args })
-              })
-                .then(async (res) => {
-                  const data = await res.json();
-                  if (res.status === 401 && AUTH_TOKEN) {
-                    AUTH_TOKEN = null;
-                    fazerLogout();
-                    throw new Error(data.error || 'Sessão expirada.');
-                  }
-                  if (!res.ok) throw new Error(data.error || 'Erro no servidor');
-                  if (typeof successHandler === 'function') successHandler(data.result);
+              const token = AUTH_TOKEN;
+              // Respostas de uma sessão já encerrada são descartadas
+              const sessaoMudou = () => token && token !== AUTH_TOKEN;
+              chamarServidor(String(prop), args, token)
+                .then((result) => {
+                  if (sessaoMudou()) return;
+                  if (typeof successHandler === 'function') successHandler(result);
                 })
                 .catch((err) => {
+                  console.error('RPC error:', prop, err);
+                  if (sessaoMudou()) return;
+                  if (err.sessaoExpirada) return encerrarSessaoExpirada(err.message);
                   if (typeof failureHandler === 'function') failureHandler(err);
-                  else console.error('RPC error:', prop, err);
+                  else mostrarErro(err);
                 });
             };
           }
@@ -579,6 +613,29 @@
     Chart.defaults.color = '#a1a1aa'; Chart.defaults.font.family = 'Inter'; 
     const NOME_MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
+    let PEDIDO_ABERTO_ID = null; let ITENS_CARREGADOS_ID = null;
+
+    // TRATAMENTO DE FALHAS: nenhuma chamada pode deixar a tela carregando para sempre
+    function textoErro(e) { return String((e && (e.message || e.erro || e.msg)) || 'Não foi possível concluir a operação.'); }
+    function mostrarErro(e) { Swal.fire({ title: 'Erro', text: textoErro(e), icon: 'error' }); }
+    function ignorarFalha(e) { console.warn('Falha em segundo plano:', textoErro(e)); }
+    function htmlErroCarga(e) { return `<div class="erro-carga" style="color: var(--danger); text-align: center; padding: 15px; font-weight: 600;">${escHtml(textoErro(e))}</div>`; }
+    // Trata erro de rede/servidor e também a resposta { sucesso: false }
+    function servidor(aoSucesso, aoFalhar = mostrarErro) {
+      return google.script.run
+        .withFailureHandler(aoFalhar)
+        .withSuccessHandler(res => { if (res && res.sucesso === false) aoFalhar(res); else aoSucesso(res); });
+    }
+    function encerrarSessaoExpirada(mensagem) {
+      Swal.close();
+      document.querySelectorAll('.modal-overlay').forEach(m => m.style.display = 'none');
+      document.getElementById('overlay-notificacoes').style.display = 'none';
+      document.getElementById('drawer-notificacoes').classList.remove('open');
+      let btn = document.getElementById('btn-save-pedido'); btn.innerHTML = `<span class="material-icons" style="font-size: 18px;">send</span> FINALIZAR E ENVIAR`; btn.disabled = false;
+      fazerLogout();
+      document.getElementById('msg-login').innerText = mensagem;
+    }
+
     // FUNÇÃO DO RELÓGIO ATUALIZADA (ESTILO ELEGANTE)
     setInterval(() => { 
         const now = new Date();
@@ -593,13 +650,15 @@
     
     window.onload = function() {
       atualizarMesReferencia();
-      google.script.run.withSuccessHandler(st => {
+      const falhaInicial = e => { document.getElementById('msg-login').innerText = 'Falha ao conectar: ' + textoErro(e); };
+      google.script.run.withFailureHandler(falhaInicial).withSuccessHandler(st => {
+        if (st && st.storageMode === 'in-memory') document.getElementById('msg-login').innerText = 'Atenção: Google Sheets não configurado. Modo demonstração, nada será salvo.';
         if (st && typeof st.adminConfigured === 'boolean') {
           ADMIN_CONFIGURED = st.adminConfigured;
           verificarAdmin();
         }
       }).getAuthStatus();
-      google.script.run.withSuccessHandler(lista => {
+      google.script.run.withFailureHandler(falhaInicial).withSuccessHandler(lista => {
         ALL_SETORES = lista;
         let select = document.getElementById('login-setor');
         let selectDash = document.getElementById('filtro-dash-admin');
@@ -679,7 +738,8 @@
         if (!p1 || p1.length < 6) return msg.innerText = "A senha deve ter pelo menos 6 caracteres.";
         if (p1 !== p2) return msg.innerText = "As senhas não conferem.";
         btn.innerText = "CONFIGURANDO..."; btn.disabled = true; msg.innerText = "";
-        google.script.run.withSuccessHandler(res => {
+        const falhaSetup = e => { btn.disabled = false; btn.innerText = "DEFINIR SENHA E ENTRAR"; msg.innerText = textoErro(e); };
+        google.script.run.withFailureHandler(falhaSetup).withSuccessHandler(res => {
           btn.disabled = false;
           if (res.sucesso) {
             ADMIN_CONFIGURED = true;
@@ -695,7 +755,8 @@
       }
 
       btn.innerText = "VERIFICANDO..."; btn.disabled = true; msg.innerText = "";
-      google.script.run.withSuccessHandler(res => {
+      const falhaLogin = e => { btn.innerText = "ENTRAR NO SISTEMA"; btn.disabled = false; msg.innerText = textoErro(e); };
+      google.script.run.withFailureHandler(falhaLogin).withSuccessHandler(res => {
         btn.innerText = "ENTRAR NO SISTEMA"; btn.disabled = false;
         if (res.sucesso) {
           concluirLogin(res);
@@ -724,14 +785,15 @@
       const iconeLoad = '<div style="color: var(--text-muted); display:flex; align-items:center; justify-content:center; height:100%; gap:5px;"><span class="material-icons" style="animation: spin 1s linear infinite;">sync</span> Carregando...</div>'; 
       document.getElementById('container-status').innerHTML = iconeLoad; document.getElementById('container-bar').innerHTML = iconeLoad; document.getElementById('container-top10').innerHTML = iconeLoad; document.getElementById('container-evolution').innerHTML = iconeLoad; 
       
-      google.script.run.withSuccessHandler(res => { 
+      const falhaBI = e => ['container-status', 'container-bar', 'container-top10', 'container-evolution'].forEach(id => document.getElementById(id).innerHTML = htmlErroCarga(e));
+      servidor(res => { 
         if (res.sucesso) { 
           document.getElementById('container-status').innerHTML = '<canvas id="chartStatus"></canvas>'; document.getElementById('container-bar').innerHTML = '<canvas id="chartBar"></canvas>'; 
           if(isGlobal) document.getElementById('container-top10').innerHTML = '<canvas id="chartTop10"></canvas>'; 
           document.getElementById('container-evolution').innerHTML = '<canvas id="chartEvolution"></canvas>'; 
           renderizarGraficos(res, isGlobal); 
         } 
-      }).obterDadosBI(setorFiltro, perfilFiltro); 
+      }, falhaBI).obterDadosBI(setorFiltro, perfilFiltro); 
     }
 
     function renderizarGraficos(dados, isGlobal) { 
@@ -751,16 +813,16 @@
       chartEvolution = new Chart(ctxEvo, { type: 'line', data: { labels: dados.evolution.labels, datasets: [{ label: 'Volume de Requisições', data: dados.evolution.data, borderColor: '#dc2626', backgroundColor: 'rgba(220, 38, 38, 0.1)', borderWidth: 3, tension: 0.4, fill: true, pointBackgroundColor: '#ffffff', pointBorderColor: '#dc2626', pointBorderWidth: 2, pointRadius: 4, pointHoverRadius: 6 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { grid: { display: false }, ticks: { color: '#a1a1aa', font: {weight: '600'} } }, y: { grid: { color: 'rgba(0,0,0,0.05)' }, beginAtZero: true, ticks: { stepSize: 1, color: '#a1a1aa' } } } } }); 
     }
 
-    function verificarNovasNFs() { if(USER.perfil !== 'ADMIN') return; google.script.run.withSuccessHandler(total => { TOTAL_NFS_DB = total; let vistas = parseInt(localStorage.getItem('erp_nfs_vistas') || "0"); let badge = document.getElementById('badge-menu-nfs'); if(total > vistas) { badge.innerText = `${total - vistas} Nova(s)`; badge.style.display = 'inline-flex'; } else { badge.style.display = 'none'; } }).contarNFsTotais(); }
+    function verificarNovasNFs() { if(USER.perfil !== 'ADMIN') return; google.script.run.withFailureHandler(ignorarFalha).withSuccessHandler(total => { TOTAL_NFS_DB = total; let vistas = parseInt(localStorage.getItem('erp_nfs_vistas') || "0"); let badge = document.getElementById('badge-menu-nfs'); if(total > vistas) { badge.innerText = `${total - vistas} Nova(s)`; badge.style.display = 'inline-flex'; } else { badge.style.display = 'none'; } }).contarNFsTotais(); }
 
-    function buscarNotificacoesSino() { google.script.run.withSuccessHandler(res => { if (res.sucesso) { NOTIFICACOES_CACHE = res.dados; agruparChats(NOTIFICACOES_CACHE); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (res.naoLidas > 0) { badge.innerText = res.naoLidas; badge.style.display = 'flex'; bell.classList.add('has-unread'); } else { badge.style.display = 'none'; bell.classList.remove('has-unread'); } if (document.getElementById('drawer-notificacoes').classList.contains('open')) renderizarListaChats(); } }).obterNotificacoes(USER.setor, USER.perfil); }
+    function buscarNotificacoesSino() { servidor(res => { if (res.sucesso) { NOTIFICACOES_CACHE = res.dados; agruparChats(NOTIFICACOES_CACHE); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (res.naoLidas > 0) { badge.innerText = res.naoLidas; badge.style.display = 'flex'; bell.classList.add('has-unread'); } else { badge.style.display = 'none'; bell.classList.remove('has-unread'); } if (document.getElementById('drawer-notificacoes').classList.contains('open')) renderizarListaChats(); } }, ignorarFalha).obterNotificacoes(USER.setor, USER.perfil); }
     function agruparChats(mensagensRaw) { CHATS_AGRUPADOS = {}; mensagensRaw.forEach(msg => { let target = ""; if (USER.perfil === 'ADMIN') { if (msg.destinatario === 'TODOS') target = 'COMUNICADOS GERAIS'; else target = (msg.remetente === 'ADMINISTRADOR') ? msg.destinatario : msg.remetente; } else { target = 'ADMINISTRADOR'; } if (!CHATS_AGRUPADOS[target]) CHATS_AGRUPADOS[target] = { mensagens: [], unread: false, lastMsg: "", lastDate: "", partner: target }; CHATS_AGRUPADOS[target].mensagens.push(msg); if (!msg.lida) CHATS_AGRUPADOS[target].unread = true; CHATS_AGRUPADOS[target].lastMsg = msg.mensagem; CHATS_AGRUPADOS[target].lastDate = msg.data; }); }
-    function abrirMuralNotificacoes() { document.getElementById('overlay-notificacoes').style.display = 'block'; document.getElementById('drawer-notificacoes').classList.add('open'); document.getElementById('box-btn-nova-msg').style.display = (USER.perfil === 'ADMIN') ? 'block' : 'none'; renderizarListaChats(); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (badge.style.display !== 'none') { badge.style.display = 'none'; bell.classList.remove('has-unread'); google.script.run.marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, null); } }
+    function abrirMuralNotificacoes() { document.getElementById('overlay-notificacoes').style.display = 'block'; document.getElementById('drawer-notificacoes').classList.add('open'); document.getElementById('box-btn-nova-msg').style.display = (USER.perfil === 'ADMIN') ? 'block' : 'none'; renderizarListaChats(); let badge = document.getElementById('badge-notif'); let bell = document.getElementById('btn-bell'); if (badge.style.display !== 'none') { badge.style.display = 'none'; bell.classList.remove('has-unread'); google.script.run.withFailureHandler(ignorarFalha).marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, null); } }
     function renderizarListaChats() { let box = document.getElementById('lista-notificacoes'); box.innerHTML = ""; let chaves = Object.keys(CHATS_AGRUPADOS); if (chaves.length === 0) { box.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">Nenhuma conversa em andamento.</div>`; return; } chaves.sort((a,b) => { if(CHATS_AGRUPADOS[a].unread && !CHATS_AGRUPADOS[b].unread) return -1; if(!CHATS_AGRUPADOS[a].unread && CHATS_AGRUPADOS[b].unread) return 1; return 0; }); chaves.forEach(target => { let chat = CHATS_AGRUPADOS[target]; let isNaoLida = chat.unread ? 'nao-lida' : ''; let previewTexto = chat.lastMsg.length > 50 ? chat.lastMsg.substring(0, 50) + "..." : chat.lastMsg; let icon = target === 'COMUNICADOS GERAIS' ? 'campaign' : 'forum'; box.innerHTML += `<div class="msg-card ${isNaoLida}" onclick="abrirChatCompleto('${escHtml(target)}')"><div class="msg-data">${escHtml(chat.lastDate)}</div><div class="msg-remetente"><span class="material-icons" style="font-size: 14px; vertical-align: middle;">${icon}</span> ${escHtml(target)}</div><div class="msg-texto">${escHtml(previewTexto)}</div><div style="font-size: 10px; color: var(--info); font-weight: bold; margin-top: 10px; display: flex; align-items: center; justify-content: space-between;"><span style="display:flex; align-items:center; gap:3px;"><span class="material-icons" style="font-size: 12px;">open_in_new</span> Abrir chat</span><button class="btn-icon" style="color:var(--text-muted);" title="Ocultar chat da minha tela" onclick="event.stopPropagation(); apagarChatTarget('${escHtml(target)}')"><span class="material-icons" style="font-size: 14px;">delete</span></button></div></div>`; }); }
-    function abrirChatCompleto(target) { let chat = CHATS_AGRUPADOS[target]; if(!chat) return; let isGestor = USER.perfil !== 'ADMIN'; let ultimaMsg = chat.mensagens[chat.mensagens.length - 1]; let canReply = true; if (target === 'COMUNICADOS GERAIS') { canReply = false; } else if (isGestor && ultimaMsg.remetente !== 'ADMINISTRADOR') { canReply = false; } let historyHtml = chat.mensagens.map(m => { let souEu = (USER.perfil === 'ADMIN' && m.remetente === 'ADMINISTRADOR') || (USER.perfil !== 'ADMIN' && m.remetente === USER.setor); let alignObj = souEu ? 'align-self: flex-end; background: var(--primary); color: white;' : 'align-self: flex-start; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong);'; let timeColor = souEu ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)'; return `<div style="padding: 10px 15px; border-radius: 12px; margin-bottom: 10px; max-width: 85%; font-size: 13px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; box-shadow: 0 2px 4px rgba(0,0,0,0.05); ${alignObj}">${escHtml(m.mensagem)}<div style="font-size: 9px; color: ${timeColor}; margin-top: 5px; text-align: right;">${escHtml(m.data)}</div></div>`; }).join(''); let modalHtml = `<div id="swal-chat-box" style="display: flex; flex-direction: column; background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid var(--border); max-height: 350px; overflow-y: auto; text-align: left; margin-bottom: 15px;">${historyHtml}</div>`; if (canReply) { modalHtml += `<textarea id="swal-custom-reply" rows="3" placeholder="Escreva sua resposta aqui..." style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; box-sizing: border-box; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500;"></textarea>`; } else if (isGestor) { modalHtml += `<div style="font-size: 12px; color: #d97706; text-align: center; border: 1px dashed #f59e0b; padding: 12px; border-radius: 6px; background: #fffbeb; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">hourglass_empty</span> Você já respondeu. Aguarde o retorno do Administrador.</div>`; } else if (target === 'COMUNICADOS GERAIS') { modalHtml += `<div style="font-size: 12px; color: var(--info); text-align: center; border: 1px dashed var(--info); padding: 12px; border-radius: 6px; background: #e0f2fe; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">campaign</span> Histórico de avisos gerais enviados por você.</div>`; } Swal.fire({ title: `<span class="material-icons" style="font-size: 18px; vertical-align: middle; color: var(--primary);">forum</span> <span style="color: var(--text-strong); font-size: 18px;">Conversa com ${escHtml(target)}</span>`, html: modalHtml, showCancelButton: true, showConfirmButton: canReply, confirmButtonText: '<span class="material-icons" style="font-size: 16px; vertical-align: middle;">send</span> Enviar', cancelButtonText: 'Fechar', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', width: '650px', background: '#ffffff', didOpen: () => { let b = document.getElementById('swal-chat-box'); if(b) b.scrollTop = b.scrollHeight; }, preConfirm: () => { if (canReply) { const txt = document.getElementById('swal-custom-reply').value.trim(); if (!txt) Swal.showValidationMessage('Escreva uma resposta para enviar.'); return txt; } } }).then((result) => { if (result.isConfirmed && canReply) { Swal.fire({ title: 'Enviando...', didOpen: () => Swal.showLoading() }); let remetente = USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor; let destinatarioParaEnviar = target === 'ADMINISTRADOR' ? 'ADMINISTRADOR' : target; google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Sua resposta foi enviada.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao(remetente, destinatarioParaEnviar, result.value, 'RESPOSTA'); } }); if (chat.unread) { google.script.run.marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, target === 'ADMINISTRADOR' ? null : target); } }
-    function apagarChatTarget(target) { Swal.fire({ title: 'Ocultar Histórico', text: `Deseja limpar essa conversa da SUA tela? (O outro lado continuará vendo a conversa normalmente).`, icon: 'question', showCancelButton: true, confirmButtonColor: '#dc2626', confirmButtonText: 'Sim, Ocultar' }).then(result => { if(result.isConfirmed) { Swal.fire({ title: 'Limpando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Pronto!', 'Caixa de entrada limpa.', 'success'); buscarNotificacoesSino(); } }).apagarHistoricoChat(target, USER.perfil, USER.setor); } }); }
+    function abrirChatCompleto(target) { let chat = CHATS_AGRUPADOS[target]; if(!chat) return; let isGestor = USER.perfil !== 'ADMIN'; let ultimaMsg = chat.mensagens[chat.mensagens.length - 1]; let canReply = true; if (target === 'COMUNICADOS GERAIS') { canReply = false; } else if (isGestor && ultimaMsg.remetente !== 'ADMINISTRADOR') { canReply = false; } let historyHtml = chat.mensagens.map(m => { let souEu = (USER.perfil === 'ADMIN' && m.remetente === 'ADMINISTRADOR') || (USER.perfil !== 'ADMIN' && m.remetente === USER.setor); let alignObj = souEu ? 'align-self: flex-end; background: var(--primary); color: white;' : 'align-self: flex-start; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong);'; let timeColor = souEu ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)'; return `<div style="padding: 10px 15px; border-radius: 12px; margin-bottom: 10px; max-width: 85%; font-size: 13px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; box-shadow: 0 2px 4px rgba(0,0,0,0.05); ${alignObj}">${escHtml(m.mensagem)}<div style="font-size: 9px; color: ${timeColor}; margin-top: 5px; text-align: right;">${escHtml(m.data)}</div></div>`; }).join(''); let modalHtml = `<div id="swal-chat-box" style="display: flex; flex-direction: column; background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid var(--border); max-height: 350px; overflow-y: auto; text-align: left; margin-bottom: 15px;">${historyHtml}</div>`; if (canReply) { modalHtml += `<textarea id="swal-custom-reply" rows="3" placeholder="Escreva sua resposta aqui..." style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; box-sizing: border-box; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500;"></textarea>`; } else if (isGestor) { modalHtml += `<div style="font-size: 12px; color: #d97706; text-align: center; border: 1px dashed #f59e0b; padding: 12px; border-radius: 6px; background: #fffbeb; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">hourglass_empty</span> Você já respondeu. Aguarde o retorno do Administrador.</div>`; } else if (target === 'COMUNICADOS GERAIS') { modalHtml += `<div style="font-size: 12px; color: var(--info); text-align: center; border: 1px dashed var(--info); padding: 12px; border-radius: 6px; background: #e0f2fe; font-weight: 600;"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">campaign</span> Histórico de avisos gerais enviados por você.</div>`; } Swal.fire({ title: `<span class="material-icons" style="font-size: 18px; vertical-align: middle; color: var(--primary);">forum</span> <span style="color: var(--text-strong); font-size: 18px;">Conversa com ${escHtml(target)}</span>`, html: modalHtml, showCancelButton: true, showConfirmButton: canReply, confirmButtonText: '<span class="material-icons" style="font-size: 16px; vertical-align: middle;">send</span> Enviar', cancelButtonText: 'Fechar', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', width: '650px', background: '#ffffff', didOpen: () => { let b = document.getElementById('swal-chat-box'); if(b) b.scrollTop = b.scrollHeight; }, preConfirm: () => { if (canReply) { const txt = document.getElementById('swal-custom-reply').value.trim(); if (!txt) Swal.showValidationMessage('Escreva uma resposta para enviar.'); return txt; } } }).then((result) => { if (result.isConfirmed && canReply) { Swal.fire({ title: 'Enviando...', didOpen: () => Swal.showLoading() }); let remetente = USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor; let destinatarioParaEnviar = target === 'ADMINISTRADOR' ? 'ADMINISTRADOR' : target; servidor(res => { Swal.fire('Enviado!', 'Sua resposta foi enviada.', 'success'); buscarNotificacoesSino(); }).enviarNotificacao(remetente, destinatarioParaEnviar, result.value, 'RESPOSTA'); } }); if (chat.unread) { google.script.run.withFailureHandler(ignorarFalha).marcarNotificacoesComoLidas(USER.perfil === 'ADMIN' ? 'ADMINISTRADOR' : USER.setor, target === 'ADMINISTRADOR' ? null : target); } }
+    function apagarChatTarget(target) { Swal.fire({ title: 'Ocultar Histórico', text: `Deseja limpar essa conversa da SUA tela? (O outro lado continuará vendo a conversa normalmente).`, icon: 'question', showCancelButton: true, confirmButtonColor: '#dc2626', confirmButtonText: 'Sim, Ocultar' }).then(result => { if(result.isConfirmed) { Swal.fire({ title: 'Limpando...', didOpen: () => Swal.showLoading() }); servidor(res => { Swal.fire('Pronto!', 'Caixa de entrada limpa.', 'success'); buscarNotificacoesSino(); }).apagarHistoricoChat(target, USER.perfil, USER.setor); } }); }
     function fecharMuralNotificacoes() { document.getElementById('overlay-notificacoes').style.display = 'none'; document.getElementById('drawer-notificacoes').classList.remove('open'); buscarNotificacoesSino(); }
-    function abrirEnvioMensagemAdmin() { let optionsHtml = `<option value="TODOS">TODOS OS SETORES (Comunicado Geral)</option>`; ALL_SETORES.filter(s => s !== "ADMINISTRADOR").forEach(s => { optionsHtml += `<option value="${escHtml(s)}">${escHtml(s)}</option>`; }); Swal.fire({ title: '<span style="color: var(--text-strong);">Nova Mensagem</span>', background: '#ffffff', html: `<div style="text-align: left;"><label style="color:var(--text-strong); font-weight: 700;">Destinatário</label><select id="swal-destinatario" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; margin-bottom: 15px; outline: none; font-family: Inter; font-weight: 500;">${optionsHtml}</select><label style="color:var(--text-strong); font-weight: 700;">Mensagem</label><textarea id="swal-msg" rows="4" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; font-family: Inter; font-weight: 500;"></textarea></div>`, showCancelButton: true, confirmButtonText: 'Enviar Mensagem', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', preConfirm: () => { const dest = document.getElementById('swal-destinatario').value; const msg = document.getElementById('swal-msg').value; if (!msg) { Swal.showValidationMessage('Escreva uma mensagem.'); } return { dest: dest, msg: msg } } }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Disparando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if(res.sucesso) { Swal.fire('Enviado!', 'Comunicado disparado.', 'success'); buscarNotificacoesSino(); } }).enviarNotificacao('ADMINISTRADOR', result.value.dest, result.value.msg); } }); }
+    function abrirEnvioMensagemAdmin() { let optionsHtml = `<option value="TODOS">TODOS OS SETORES (Comunicado Geral)</option>`; ALL_SETORES.filter(s => s !== "ADMINISTRADOR").forEach(s => { optionsHtml += `<option value="${escHtml(s)}">${escHtml(s)}</option>`; }); Swal.fire({ title: '<span style="color: var(--text-strong);">Nova Mensagem</span>', background: '#ffffff', html: `<div style="text-align: left;"><label style="color:var(--text-strong); font-weight: 700;">Destinatário</label><select id="swal-destinatario" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; margin-bottom: 15px; outline: none; font-family: Inter; font-weight: 500;">${optionsHtml}</select><label style="color:var(--text-strong); font-weight: 700;">Mensagem</label><textarea id="swal-msg" rows="4" style="width: 100%; padding: 10px; background: #f4f4f5; border: 1px solid var(--border); color: var(--text-strong); border-radius: 6px; resize: none; outline: none; font-family: Inter; font-weight: 500;"></textarea></div>`, showCancelButton: true, confirmButtonText: 'Enviar Mensagem', confirmButtonColor: '#dc2626', cancelButtonColor: '#a1a1aa', preConfirm: () => { const dest = document.getElementById('swal-destinatario').value; const msg = document.getElementById('swal-msg').value; if (!msg) { Swal.showValidationMessage('Escreva uma mensagem.'); } return { dest: dest, msg: msg } } }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Disparando...', didOpen: () => Swal.showLoading() }); servidor(res => { Swal.fire('Enviado!', 'Comunicado disparado.', 'success'); buscarNotificacoesSino(); }).enviarNotificacao('ADMINISTRADOR', result.value.dest, result.value.msg); } }); }
 
     function renderizarKPIs(isAd, mesAtual, anoAtual, setoresParaMostrar) { let panel = document.getElementById('kpi-panel'); panel.innerHTML = ""; const hoje = new Date(); hoje.setHours(0,0,0,0); if (isAd) { let pendentes = MEUS_PEDIDOS_CACHE.filter(p => p.status === 'PENDENTE' && setoresParaMostrar.includes(p.setor)).length; let statusSys = SYSTEM_INFO_CACHE.isLocked ? "FECHADO" : "ABERTO"; let corSys = SYSTEM_INFO_CACHE.isLocked ? "var(--danger)" : "var(--success)"; let corPendente = pendentes > 0 ? "var(--accent)" : "var(--success)"; panel.innerHTML = `<div class="kpi-card" style="--border-color: ${corPendente}; cursor: pointer;" onclick="filtrarAdminPendentes()" title="Clique para ver os setores com pendências"><div class="kpi-icon" style="background: ${corPendente}20; color: ${corPendente};"><span class="material-icons">pending_actions</span></div><div class="kpi-text"><div class="kpi-label">Aprovação Pendente</div><div class="kpi-value">${pendentes} Pedido(s)</div></div></div><div class="kpi-card" style="--border-color: ${corSys};"><div class="kpi-icon" style="background: ${corSys}20; color: ${corSys};"><span class="material-icons">${SYSTEM_INFO_CACHE.isLocked ? 'lock' : 'lock_open'}</span></div><div class="kpi-text"><div class="kpi-label">Status da Janela</div><div class="kpi-value" style="color: ${corSys};">${statusSys}</div></div></div>`; } else { let pedidoMes = MEUS_PEDIDOS_CACHE.find(p => p.data.includes(`/${String(mesAtual).padStart(2, '0')}/${anoAtual}`)); let txtStatus = pedidoMes ? pedidoMes.status : "PENDENTE ENVIO"; let corStatus = txtStatus === 'PENDENTE' ? 'var(--accent)' : (txtStatus === 'APROVADO' ? 'var(--success)' : (txtStatus === 'PENDENTE ENVIO' ? 'var(--danger)' : '#a1a1aa')); let iconStatus = txtStatus === 'PENDENTE' ? 'hourglass_empty' : (txtStatus === 'APROVADO' ? 'check_circle' : 'warning'); let txtTimer = "--"; let iconeTimer = "timer"; let corTimer = "var(--text-strong)"; if (SYSTEM_INFO_CACHE.isLocked) { let dtIni = new Date(SYSTEM_INFO_CACHE.inicio + "T00:00:00"); if(hoje < dtIni) { let diff = Math.ceil((dtIni - hoje) / (1000*60*60*24)); txtTimer = `Abre em ${diff} dia(s)`; corTimer = "var(--info)"; } else { txtTimer = "Aguardando Mês"; corTimer = "var(--danger)"; iconeTimer = "lock"; } } else { let dtFim = new Date(SYSTEM_INFO_CACHE.fim + "T23:59:59"); let diff = Math.ceil((dtFim - hoje) / (1000*60*60*24)); if (diff === 0) { txtTimer = "Fecha Hoje!"; corTimer = "var(--danger)"; } else { txtTimer = `Fecha em ${diff} dia(s)`; corTimer = "var(--success)"; } } panel.innerHTML = `<div class="kpi-card" style="--border-color: ${corStatus};"><div class="kpi-icon" style="background: ${corStatus}20; color: ${corStatus};"><span class="material-icons">${iconStatus}</span></div><div class="kpi-text"><div class="kpi-label">Sua Situação no Mês</div><div class="kpi-value" style="color: ${corStatus};">${txtStatus}</div></div></div><div class="kpi-card" style="--border-color: ${corTimer};"><div class="kpi-icon" style="background: #f4f4f5; color: ${corTimer};"><span class="material-icons">${iconeTimer}</span></div><div class="kpi-text"><div class="kpi-label">Janela de Compras</div><div class="kpi-value" style="color: ${corTimer};">${txtTimer}</div></div></div>`; } }
     
@@ -781,7 +843,7 @@
         });
     }
 
-    function carregarPedidos() { if (!USER) return; let isAd = USER.perfil === 'ADMIN'; let grid = document.getElementById('main-grid-container'); if (isAd) { document.getElementById('lbl-titulo-sessao').innerText = "Monitoramento de Setores"; } else { document.getElementById('lbl-titulo-sessao').innerText = "Meus Pedidos Históricos"; } grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Renderizando Painel...</div>`; google.script.run.withSuccessHandler(res => { if (res.sucesso) { SYSTEM_INFO_CACHE = res.system; atualizarBannerPrazo(res.system.inicio, res.system.fim, res.system.isLocked, res.system.isAuto); MEUS_PEDIDOS_CACHE = res.dados; if (isAd) { renderizarDashboardAdmin(); } else { grid.innerHTML = ""; let mesAtual = new Date().getMonth() + 1; let anoAtual = new Date().getFullYear(); renderizarKPIs(false, mesAtual, anoAtual, [USER.setor]); let pedidosCrono = [...MEUS_PEDIDOS_CACHE].reverse(); pedidosCrono.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${escHtml(p.id)}')"><div class="card-header"><span class="card-month">${escHtml(mesStr)}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${escHtml(p.status)}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${escHtml(p.motivo)}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">event</span> Registrado em: ${escHtml(p.data.split(' ')[0])}</div></div>`; }); if (!SYSTEM_INFO_CACHE.isLocked) grid.innerHTML += `<div class="order-card add-order-card" onclick="abrirModalPedido()"><div class="add-circle"><span class="material-icons" style="font-size: 28px;">add</span></div><div style="font-weight: 800; margin-top: 10px; letter-spacing: 0.5px; color: var(--text-strong);">INICIAR PEDIDO</div><div style="font-size: 11px; opacity: 0.8;">Novo carrinho do mês</div></div>`; if (!SYSTEM_INFO_CACHE.isLocked) { google.script.run.withSuccessHandler(res => { if (res.sucesso) { ULTIMO_PEDIDO_ITENS = res.itens; MES_ULTIMO_PEDIDO = res.mes; } }).obterUltimoPedidoSetor(USER.setor); } } } }).obterMeusPedidos(USER.setor, USER.perfil); }
+    function carregarPedidos() { if (!USER) return; let isAd = USER.perfil === 'ADMIN'; let grid = document.getElementById('main-grid-container'); if (isAd) { document.getElementById('lbl-titulo-sessao').innerText = "Monitoramento de Setores"; } else { document.getElementById('lbl-titulo-sessao').innerText = "Meus Pedidos Históricos"; } grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Renderizando Painel...</div>`; const falhaPainel = e => { grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center;">${htmlErroCarga(e)}<button class="btn-sec" onclick="carregarPedidos()">Tentar novamente</button></div>`; }; servidor(res => { if (res.sucesso) { SYSTEM_INFO_CACHE = res.system; atualizarBannerPrazo(res.system.inicio, res.system.fim, res.system.isLocked, res.system.isAuto); MEUS_PEDIDOS_CACHE = res.dados; if (isAd) { renderizarDashboardAdmin(); } else { grid.innerHTML = ""; let mesAtual = new Date().getMonth() + 1; let anoAtual = new Date().getFullYear(); renderizarKPIs(false, mesAtual, anoAtual, [USER.setor]); let pedidosCrono = [...MEUS_PEDIDOS_CACHE].reverse(); pedidosCrono.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${escHtml(p.id)}')"><div class="card-header"><span class="card-month">${escHtml(mesStr)}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${escHtml(p.status)}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${escHtml(p.motivo)}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">event</span> Registrado em: ${escHtml(p.data.split(' ')[0])}</div></div>`; }); if (!SYSTEM_INFO_CACHE.isLocked) grid.innerHTML += `<div class="order-card add-order-card" onclick="abrirModalPedido()"><div class="add-circle"><span class="material-icons" style="font-size: 28px;">add</span></div><div style="font-weight: 800; margin-top: 10px; letter-spacing: 0.5px; color: var(--text-strong);">INICIAR PEDIDO</div><div style="font-size: 11px; opacity: 0.8;">Novo carrinho do mês</div></div>`; if (!SYSTEM_INFO_CACHE.isLocked) { servidor(res => { ULTIMO_PEDIDO_ITENS = res.itens; MES_ULTIMO_PEDIDO = res.mes; }, ignorarFalha).obterUltimoPedidoSetor(USER.setor); } } } }, falhaPainel).obterMeusPedidos(USER.setor, USER.perfil); }
     
     function renderizarDashboardAdmin() { 
         let grid = document.getElementById('main-grid-container'); grid.innerHTML = ""; 
@@ -810,12 +872,13 @@
     
     function abrirHistoricoSetor(nomeSetor) { document.getElementById('lbl-historico-setor').innerText = nomeSetor; let pedidosDoSetor = [...MEUS_PEDIDOS_CACHE].filter(p => p.setor === nomeSetor).reverse(); let grid = document.getElementById('grid-historico-admin'); grid.innerHTML = ''; if (pedidosDoSetor.length === 0) { grid.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 40px; font-style: italic;">O setor ${escHtml(nomeSetor)} não possui pedidos registrados.</div>`; } else { pedidosDoSetor.forEach(p => { let corStatus = p.status === 'PENDENTE' ? '#f59e0b' : (p.status === 'APROVADO' ? '#10b981' : '#ef4444'); let bgStatus = p.status === 'PENDENTE' ? '#fef3c7' : (p.status === 'APROVADO' ? '#d1fae5' : '#fee2e2'); let dtParts = p.data.split(' ')[0].split('/'); let mesStr = NOME_MESES[parseInt(dtParts[1]) - 1] + " / " + dtParts[2]; let nomeGestorSeguro = p.gestor ? p.gestor.split(' ')[0] : 'N/I'; let labelId = p.reqTotvs ? `<span style="color: var(--success); font-size: 14px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); grid.innerHTML += `<div class="order-card" onclick="abrirDetalhes('${escHtml(p.id)}')"><div class="card-header"><span class="card-month">${escHtml(mesStr)}</span><span style="background: ${bgStatus}; color: ${corStatus}; padding: 4px 10px; border-radius: 12px; font-size: 10px; font-weight: 800; border: 1px solid ${corStatus}40;">${escHtml(p.status)}</span></div><div class="card-body" style="flex-grow: 1;"><div class="card-id">${labelId}</div><div class="card-motivo">${escHtml(p.motivo)}</div></div><div class="card-footer"><span class="material-icons" style="font-size: 14px;">person</span> Gestor: ${escHtml(nomeGestorSeguro)}</div></div>`; }); } document.getElementById('modal-historico-setor').style.display = 'flex'; }
     function atualizarBannerPrazo(i, f, isLocked, isAuto) { let btnNavNovo = document.getElementById('nav-btn-novo'); let isAdmin = USER.perfil === 'ADMIN'; if (isLocked && !isAdmin) { if(btnNavNovo) btnNavNovo.style.display = 'none'; } else { if(btnNavNovo) btnNavNovo.style.display = 'flex'; } }
-    function abrirModalConfig() { document.getElementById('modal-config').style.display = 'flex'; google.script.run.withSuccessHandler(res => { let chk = document.getElementById('chk-auto'); chk.checked = res.isAuto; document.getElementById('config-inicio').value = res.inicio || ""; document.getElementById('config-fim').value = res.fim || ""; toggleAutoMode(); }).getPrazoSistema(); }
+    function abrirModalConfig() { document.getElementById('modal-config').style.display = 'flex'; google.script.run.withFailureHandler(e => { document.getElementById('modal-config').style.display = 'none'; mostrarErro(e); }).withSuccessHandler(res => { let chk = document.getElementById('chk-auto'); chk.checked = res.isAuto; document.getElementById('config-inicio').value = res.inicio || ""; document.getElementById('config-fim').value = res.fim || ""; toggleAutoMode(); }).getPrazoSistema(); }
     function toggleAutoMode() { let isAuto = document.getElementById('chk-auto').checked; let ini = document.getElementById('config-inicio'); let fim = document.getElementById('config-fim'); if(isAuto) { ini.disabled = true; fim.disabled = true; } else { ini.disabled = false; fim.disabled = false; } }
     function salvarConfiguracaoPrazo() { let isAuto = document.getElementById('chk-auto').checked; let ini = document.getElementById('config-inicio').value; let fim = document.getElementById('config-fim').value; google.script.run.withSuccessHandler(r => { Swal.fire('Sucesso', r, 'success'); document.getElementById('modal-config').style.display = 'none'; carregarPedidos(); }).setPrazoSistema(ini, fim, isAuto); }
     
     function abrirDetalhes(idPedido) { 
        let p = MEUS_PEDIDOS_CACHE.find(x => x.id === idPedido); if(!p) return; 
+       PEDIDO_ABERTO_ID = p.id; ITENS_CARREGADOS_ID = null; ITENS_DETALHE_CACHE = [];
        document.getElementById('modal-detalhes').style.display = 'flex'; 
        document.getElementById('detalhe-id').innerHTML = p.reqTotvs ? `<span style="color: var(--success); font-size: 16px;">REQ: ${escHtml(p.reqTotvs)}</span>` : escHtml(p.id); 
        document.getElementById('detalhe-data').innerText = p.data; document.getElementById('detalhe-motivo').innerText = p.motivo; 
@@ -841,7 +904,10 @@
 
        let tb = document.getElementById('tb-detalhes-itens'); tb.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Buscando itens...</td></tr>`; 
        
-       google.script.run.withSuccessHandler(res => { if (res.sucesso) { ITENS_DETALHE_CACHE = res.dados; renderizarTabelaDetalhes(isEditable); } }).obterDetalhesPedido(p.id); 
+       servidor(
+          res => { if (PEDIDO_ABERTO_ID !== p.id) return; ITENS_DETALHE_CACHE = res.dados; ITENS_CARREGADOS_ID = p.id; renderizarTabelaDetalhes(isEditable); },
+          e => { if (PEDIDO_ABERTO_ID === p.id) tb.innerHTML = `<tr><td colspan="4">${htmlErroCarga(e)}</td></tr>`; }
+       ).obterDetalhesPedido(p.id); 
        
        let boxLogistica = document.getElementById('painel-logistica'); let boxProgress = document.getElementById('box-progress'); let boxTimeline = document.getElementById('box-timeline'); 
        
@@ -850,7 +916,8 @@
           boxProgress.innerHTML = `<div style="text-align: center; padding: 10px; color: var(--text-muted);"><span class="material-icons" style="animation: spin 1s linear infinite; vertical-align: middle;">sync</span> Calculando rota...</div>`; 
           boxTimeline.innerHTML = ""; 
           
-          google.script.run.withSuccessHandler(res => { 
+          google.script.run.withFailureHandler(e => { if (PEDIDO_ABERTO_ID === p.id) boxProgress.innerHTML = htmlErroCarga(e); }).withSuccessHandler(res => { 
+             if (PEDIDO_ABERTO_ID !== p.id) return;
              if (res.sucesso) { 
                 if (res.requisicao && res.requisicao !== "") { p.reqTotvs = res.requisicao; document.getElementById('detalhe-id').innerHTML = `<span style="color: var(--success); font-size: 16px;">REQ: ${escHtml(res.requisicao)}</span>`; }
                 let step = res.currentStep; let fillWidth = ((step - 1) / 4) * 100; 
@@ -917,12 +984,13 @@
     function restaurarItemDetalheAdmin(index) { ITENS_DETALHE_CACHE[index].qtde = 1; renderizarTabelaDetalhes(true); }
     
     function atualizarQtdeAdmin(index, novaQtde) { if(novaQtde > 0) ITENS_DETALHE_CACHE[index].qtde = novaQtde; } 
-    function decisaoAdmin(acaoFinal) { let txt = document.getElementById('input-obs-admin').value.trim(); if (acaoFinal === 'REPROVAR' && !txt) return Swal.fire('Atenção', 'Justificativa obrigatória.', 'warning'); Swal.fire({ title: `Confirmar ${acaoFinal}?`, icon: 'question', showCancelButton: true, confirmButtonColor: acaoFinal==='APROVADO'?'#10b981':'#ef4444', confirmButtonText: 'Sim' }).then((r) => { if (r.isConfirmed) { Swal.fire({title:'Processando...', didOpen:()=>Swal.showLoading()}); google.script.run.withSuccessHandler(res => { if(res.sucesso){Swal.fire('Sucesso!', res.msg, 'success'); document.getElementById('modal-detalhes').style.display='none'; carregarPedidos();} }).processarDecisaoAdmin({idPedido: document.getElementById('detalhe-id').innerText, acao: acaoFinal, justificativa: txt, itensAtualizados: ITENS_DETALHE_CACHE}); } }); }
+    function decisaoAdmin(acaoFinal) { const idPedido = PEDIDO_ABERTO_ID; if (acaoFinal === 'APROVADO' && ITENS_CARREGADOS_ID !== idPedido) return Swal.fire('Atenção', 'Os itens deste pedido não foram carregados. Feche e abra o pedido novamente.', 'warning'); let txt = document.getElementById('input-obs-admin').value.trim(); if (acaoFinal === 'REPROVAR' && !txt) return Swal.fire('Atenção', 'Justificativa obrigatória.', 'warning'); Swal.fire({ title: `Confirmar ${acaoFinal}?`, icon: 'question', showCancelButton: true, confirmButtonColor: acaoFinal==='APROVADO'?'#10b981':'#ef4444', confirmButtonText: 'Sim' }).then((r) => { if (r.isConfirmed) { Swal.fire({title:'Processando...', didOpen:()=>Swal.showLoading()}); servidor(res => { Swal.fire('Sucesso!', res.msg, 'success'); document.getElementById('modal-detalhes').style.display='none'; carregarPedidos(); }).processarDecisaoAdmin({idPedido: idPedido, acao: acaoFinal, justificativa: txt, itensAtualizados: ITENS_DETALHE_CACHE}); } }); }
 
-    function excluirMeuPedido(idPedido) { Swal.fire({ title: 'Cancelar Pedido?', text: 'Você tem certeza? Essa ação excluirá seu pedido permanentemente.', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Sim, cancelar e apagar!' }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Cancelando...', didOpen: () => Swal.showLoading() }); google.script.run.withSuccessHandler(res => { if (res.sucesso) { Swal.fire('Cancelado!', res.msg, 'success'); document.getElementById('modal-detalhes').style.display = 'none'; carregarPedidos(); } else { Swal.fire('Erro', res.erro, 'error'); } }).excluirPedidoFocal(idPedido, USER.setor); } }); }
+    function excluirMeuPedido(idPedido) { Swal.fire({ title: 'Cancelar Pedido?', text: 'Você tem certeza? Essa ação excluirá seu pedido permanentemente.', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Sim, cancelar e apagar!' }).then((result) => { if (result.isConfirmed) { Swal.fire({ title: 'Cancelando...', didOpen: () => Swal.showLoading() }); servidor(res => { Swal.fire('Cancelado!', res.msg, 'success'); document.getElementById('modal-detalhes').style.display = 'none'; carregarPedidos(); }).excluirPedidoFocal(idPedido, USER.setor); } }); }
 
     function abrirEdicao(idPedido) {
         let p = MEUS_PEDIDOS_CACHE.find(x => x.id === idPedido); if(!p) return;
+        if (ITENS_CARREGADOS_ID !== idPedido) return Swal.fire('Atenção', 'Os itens deste pedido não foram carregados. Feche e abra o pedido novamente.', 'warning');
         PEDIDO_EM_EDICAO = idPedido; 
         document.getElementById('modal-detalhes').style.display = 'none'; document.getElementById('modal-pedido').style.display = 'flex'; 
         document.getElementById('pedido-motivo').value = p.motivo; document.getElementById('pedido-obs').value = p.obsGestor || ''; 
@@ -930,10 +998,7 @@
         CARRINHO_ATUAL = ITENS_DETALHE_CACHE.map(item => ({ id_produto: item.id_produto, descricao: item.descricao, qtde: parseInt(item.qtde), link: item.link || "" }));
         renderizarCarrinho(); 
         
-        if (CATALOGO_CACHE.length === 0) { 
-            document.getElementById('item-busca').placeholder = "Carregando catálogo..."; 
-            google.script.run.withSuccessHandler(res => { if (res.sucesso) { CATALOGO_CACHE = res.dados; document.getElementById('item-busca').placeholder = "Digite o nome do item..."; } }).obterCatalogo(); 
-        }
+        carregarCatalogo();
         document.getElementById('btn-repetir-pedido').style.display = 'none';
     }
 
@@ -941,10 +1006,20 @@
         PEDIDO_EM_EDICAO = null; 
         document.getElementById('modal-pedido').style.display = 'flex'; document.getElementById('pedido-motivo').value = ''; document.getElementById('pedido-obs').value = ''; 
         CARRINHO_ATUAL = []; renderizarCarrinho(); 
-        if (CATALOGO_CACHE.length === 0) { document.getElementById('item-busca').placeholder = "Carregando catálogo..."; google.script.run.withSuccessHandler(res => { if (res.sucesso) { CATALOGO_CACHE = res.dados; document.getElementById('item-busca').placeholder = "Digite o nome do item..."; } }).obterCatalogo(); } 
+        carregarCatalogo(); 
         if (ULTIMO_PEDIDO_ITENS && ULTIMO_PEDIDO_ITENS.length > 0) { document.getElementById('btn-repetir-pedido').style.display = 'flex'; } else { document.getElementById('btn-repetir-pedido').style.display = 'none'; } 
     } 
     
+    function carregarCatalogo() {
+        if (CATALOGO_CACHE.length > 0) return;
+        const busca = document.getElementById('item-busca');
+        busca.placeholder = "Carregando catálogo...";
+        servidor(
+            res => { CATALOGO_CACHE = res.dados; busca.placeholder = "Digite o nome do item..."; },
+            e => { busca.placeholder = "Catálogo indisponível"; mostrarErro(e); }
+        ).obterCatalogo();
+    }
+
     function fecharModalPedido() { document.getElementById('modal-pedido').style.display = 'none'; document.getElementById('custom-autocomplete-list').style.display = 'none'; } 
     function repetirUltimoPedido() { Swal.fire({ title: 'Repetir Pedido', html: `Carregar itens de <b>${MES_ULTIMO_PEDIDO}</b>?`, icon: 'question', showCancelButton: true, confirmButtonColor: '#f59e0b', confirmButtonText: 'Sim' }).then((result) => { if (result.isConfirmed) { ULTIMO_PEDIDO_ITENS.forEach(itemAntigo => { let itemExistente = CARRINHO_ATUAL.find(i => i.descricao === itemAntigo.descricao); if (itemExistente) { itemExistente.qtde = parseInt(itemExistente.qtde) + parseInt(itemAntigo.qtde); } else { CARRINHO_ATUAL.push({ id_produto: itemAntigo.descricao, descricao: itemAntigo.descricao, qtde: parseInt(itemAntigo.qtde), link: itemAntigo.link }); } }); renderizarCarrinho(); Swal.fire('Pronto!', 'Itens adicionados.', 'success'); } }); } 
     
@@ -1070,16 +1145,17 @@
         
         let btn = document.getElementById('btn-save-pedido'); btn.innerText = "SALVANDO..."; btn.disabled = true; 
         
+        const restaurarBotao = () => { btn.innerHTML = `<span class="material-icons" style="font-size: 18px;">send</span> FINALIZAR E ENVIAR`; btn.disabled = false; };
+        const falhaEnvio = e => { restaurarBotao(); mostrarErro(e); };
+
         if (PEDIDO_EM_EDICAO) {
-            google.script.run.withSuccessHandler(res => { 
-                btn.innerHTML = `<span class="material-icons" style="font-size: 18px;">send</span> FINALIZAR E ENVIAR`; btn.disabled = false; 
-                if (res.sucesso) { Swal.fire('Sucesso!', res.msg, 'success'); fecharModalPedido(); carregarPedidos(); PEDIDO_EM_EDICAO = null;} else { Swal.fire('Erro', res.erro, 'error'); } 
-            }).atualizarPedidoFocal({ idPedido: PEDIDO_EM_EDICAO, gestor: USER.usuario, setor: USER.setor, motivo: motivoGeral, obsGestor: obsGestor, itens: CARRINHO_ATUAL, perfil: USER.perfil });
+            servidor(res => {
+                restaurarBotao(); Swal.fire('Sucesso!', res.msg, 'success'); fecharModalPedido(); carregarPedidos(); PEDIDO_EM_EDICAO = null;
+            }, falhaEnvio).atualizarPedidoFocal({ idPedido: PEDIDO_EM_EDICAO, gestor: USER.usuario, setor: USER.setor, motivo: motivoGeral, obsGestor: obsGestor, itens: CARRINHO_ATUAL, perfil: USER.perfil });
         } else {
-            google.script.run.withSuccessHandler(res => { 
-                btn.innerHTML = `<span class="material-icons" style="font-size: 18px;">send</span> FINALIZAR E ENVIAR`; btn.disabled = false; 
-                if (res.sucesso) { Swal.fire('Sucesso!', 'Pedido gerado.', 'success'); fecharModalPedido(); carregarPedidos(); } else { Swal.fire('Erro', res.erro, 'error'); } 
-            }).salvarNovoPedido({ gestor: USER.usuario, setor: USER.setor, motivo: motivoGeral, obsGestor: obsGestor, itens: CARRINHO_ATUAL, perfil: USER.perfil });
+            servidor(res => {
+                restaurarBotao(); Swal.fire('Sucesso!', 'Pedido gerado.', 'success'); fecharModalPedido(); carregarPedidos();
+            }, falhaEnvio).salvarNovoPedido({ gestor: USER.usuario, setor: USER.setor, motivo: motivoGeral, obsGestor: obsGestor, itens: CARRINHO_ATUAL, perfil: USER.perfil });
         }
     }
 
@@ -1097,9 +1173,8 @@
         if (pedidosAlvo.length === 0) return;
         Swal.fire({ title: 'Gerando relatório...', didOpen: () => Swal.showLoading() });
 
-        let promessasItens = pedidosAlvo.map(ped => new Promise((resolve) => { google.script.run.withSuccessHandler(res => { resolve({ pedido: ped, itens: res.dados || [] }); }).obterDetalhesPedido(ped.id); }) );
-
-        Promise.all(promessasItens).then(resultados => {
+        servidor(resposta => {
+            const resultados = pedidosAlvo.map(ped => ({ pedido: ped, itens: resposta.dados[ped.id] || [] }));
             let htmlTables = '';
             resultados.forEach(res => {
                 let temItemAprovado = res.itens.some(it => it.qtde > 0);
@@ -1128,20 +1203,20 @@
             }
             document.getElementById('print-totvs-body').innerHTML = htmlTables;
             document.getElementById('modal-print-totvs').style.display = 'flex';
-        });
+        }).obterDetalhesPedidos(pedidosAlvo.map(ped => ped.id));
     }
 
     function carregarCentralNF() {
         let tb = document.getElementById('tb-nfs-admin');
         tb.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 20px;"><span class="material-icons" style="animation: spin 2s linear infinite; vertical-align: middle;">sync</span> Carregando notas fiscais...</td></tr>`;
-        google.script.run.withSuccessHandler(res => {
+        servidor(res => {
             if (res.sucesso) {
                 NFS_CACHE = res.dados || [];
                 localStorage.setItem('erp_nfs_vistas', String(NFS_CACHE.length));
                 document.getElementById('badge-menu-nfs').style.display = 'none';
                 renderizarTabelaNFs();
             }
-        }).listarTodasNotasFiscais();
+        }, e => { tb.innerHTML = `<tr><td colspan="5">${htmlErroCarga(e)}</td></tr>`; }).listarTodasNotasFiscais();
     }
 
     function renderizarTabelaNFs() {
@@ -1171,13 +1246,9 @@
         }).then(result => {
             if (result.isConfirmed) {
                 Swal.fire({ title: 'Atualizando...', didOpen: () => Swal.showLoading() });
-                google.script.run.withSuccessHandler(res => {
-                    if (res.sucesso) {
-                        Swal.fire('Confirmado!', 'Envio de NF habilitado.', 'success');
-                        abrirDetalhes(idPedido);
-                    } else {
-                        Swal.fire('Erro', res.erro || 'Falha ao atualizar.', 'error');
-                    }
+                servidor(res => {
+                    Swal.fire('Confirmado!', 'Envio de NF habilitado.', 'success');
+                    abrirDetalhes(idPedido);
                 }).forcarRecebimentoManual(idPedido, chavePacote);
             }
         });
@@ -1194,16 +1265,13 @@
         reader.onload = function (e) {
             let result = e.target.result || '';
             let base64Data = result.includes(',') ? result.split(',')[1] : result;
-            google.script.run.withSuccessHandler(res => {
-                if (res.sucesso) {
-                    Swal.fire('Sucesso!', 'Nota Fiscal anexada com sucesso.', 'success');
-                    abrirDetalhes(idPedido);
-                    verificarNovasNFs();
-                } else {
-                    Swal.fire('Erro', res.erro || 'Falha no envio.', 'error');
-                }
+            servidor(res => {
+                Swal.fire('Sucesso!', 'Nota Fiscal anexada com sucesso.', 'success');
+                abrirDetalhes(idPedido);
+                verificarNovasNFs();
             }).salvarArquivoNF(idPedido, chavePacote, base64Data, file.name, file.type || 'application/pdf');
         };
+        reader.onerror = () => mostrarErro({ message: 'Não foi possível ler o arquivo selecionado.' });
         reader.readAsDataURL(file);
     }
   </script>

@@ -24,6 +24,8 @@ Configure no painel do Cloudflare (**Settings > Variables and Secrets**) ou no a
 
 > Lembre-se de compartilhar as planilhas e a pasta do Google Drive com o e-mail da `GOOGLE_SERVICE_ACCOUNT_EMAIL` (permissão de Editor).
 
+> Para anexar Notas Fiscais, a pasta de `DRIVE_NF_FOLDER_ID` precisa estar em um **Drive Compartilhado**: Service Accounts não têm cota de armazenamento no "Meu Drive".
+
 ## Deploy no Cloudflare via GitHub
 
 1. Envie este repositório para o GitHub.

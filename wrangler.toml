@@ -1,7 +1,13 @@
 name = "gestao-compras"
 main = "src/worker.js"
 compatibility_date = "2025-05-01"
+# Mantém as variáveis cadastradas no painel do Cloudflare a cada deploy vindo do GitHub
+keep_vars = true
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
+
+# Registra os erros do servidor em Workers > Logs
+[observability]
+enabled = true

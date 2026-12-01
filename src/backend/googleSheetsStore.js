@@ -4,6 +4,41 @@ const encoder = new TextEncoder();
 const tokenCache = new Map();
 const sheetMetaCache = new Map();
 
+const GOOGLE_TIMEOUT_MS = 20000;
+const ESPERAS_REPETICAO_MS = [700, 2000];
+
+// Remove espaços e aspas que costumam vir junto ao copiar valores para o Cloudflare
+function limparValor(v) {
+  return String(v || '').trim().replace(/^["']+|["',]+$/g, '').trim();
+}
+
+// Aceita tanto o ID quanto a URL completa da planilha/pasta
+function extrairId(v) {
+  const s = limparValor(v);
+  const m = s.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : s;
+}
+
+function descreverErroGoogle(status, corpo) {
+  let detalhe = String(corpo || '');
+  try {
+    detalhe = JSON.parse(detalhe).error.message || detalhe;
+  } catch {
+    // Mantém o texto original
+  }
+  detalhe = detalhe.slice(0, 300);
+  if (status === 429) return 'Limite de consultas do Google atingido. Aguarde 1 minuto e tente novamente.';
+  if (/storage ?quota/i.test(detalhe)) {
+    return 'O Google Drive recusou o arquivo: a Service Account não tem cota de armazenamento. Use uma pasta em um Drive Compartilhado e informe o ID em DRIVE_NF_FOLDER_ID.';
+  }
+  if (status === 403 && /has not been used|is disabled/i.test(detalhe)) {
+    return 'A API do Google Sheets ou do Google Drive não está ativada no projeto do Google Cloud.';
+  }
+  if (status === 403) return 'Sem permissão no Google (403). Compartilhe as planilhas e a pasta com o e-mail da Service Account como Editor.';
+  if (status === 404) return 'Planilha ou pasta não encontrada no Google (404). Confira os IDs configurados no Cloudflare.';
+  return `Erro do Google (${status}): ${detalhe}`;
+}
+
 function base64UrlEncodeBytes(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -17,12 +52,17 @@ function base64UrlEncodeJson(obj) {
 }
 
 function pemToArrayBuffer(pem) {
-  const clean = String(pem)
-    .replace(/\\n/g, '\n')
+  const clean = limparValor(pem)
+    .replace(/\\r|\\n/g, '\n')
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
     .replace(/-----END PRIVATE KEY-----/g, '')
     .replace(/\s+/g, '');
-  const binary = atob(clean);
+  let binary;
+  try {
+    binary = atob(clean);
+  } catch {
+    throw new Error('GOOGLE_PRIVATE_KEY inválida. Cole o campo private_key completo do arquivo JSON da Service Account.');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
@@ -59,10 +99,10 @@ export function isGoogleSheetsConfigured(env) {
 }
 
 export function createGoogleSheetsStore(env) {
-  const mainSheetId = String(env.ID_PLANILHA_PRINCIPAL).trim();
-  const catalogSheetId = String(env.ID_CATALOGO || env.ID_PLANILHA_PRINCIPAL).trim();
-  const totvsSheetId = String(env.ID_CADIM_TOTVS || '').trim();
-  const serviceEmail = String(env.GOOGLE_SERVICE_ACCOUNT_EMAIL).trim();
+  const mainSheetId = extrairId(env.ID_PLANILHA_PRINCIPAL);
+  const catalogSheetId = extrairId(env.ID_CATALOGO || env.ID_PLANILHA_PRINCIPAL);
+  const totvsSheetId = extrairId(env.ID_CADIM_TOTVS);
+  const serviceEmail = limparValor(env.GOOGLE_SERVICE_ACCOUNT_EMAIL);
   const privateKeyPem = String(env.GOOGLE_PRIVATE_KEY);
 
   async function getAccessToken() {
@@ -101,12 +141,14 @@ export function createGoogleSheetsStore(env) {
       body: new URLSearchParams({
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion
-      })
+      }),
+      signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS)
     });
 
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`Google OAuth error (${res.status}): ${text}`);
+      console.error(`Google OAuth error (${res.status}): ${text}`);
+      throw new Error('O Google recusou as credenciais. Confira GOOGLE_SERVICE_ACCOUNT_EMAIL e GOOGLE_PRIVATE_KEY.');
     }
     const json = await res.json();
     tokenCache.set(serviceEmail, {
@@ -117,15 +159,30 @@ export function createGoogleSheetsStore(env) {
   }
 
   async function googleFetch(url, options = {}) {
-    const token = await getAccessToken();
-    const headers = new Headers(options.headers || {});
-    headers.set('Authorization', `Bearer ${token}`);
-    const res = await fetch(url, { ...options, headers });
-    if (!res.ok) {
+    const method = options.method || 'GET';
+    for (let tentativa = 0; ; tentativa++) {
+      const token = await getAccessToken();
+      const headers = new Headers(options.headers || {});
+      headers.set('Authorization', `Bearer ${token}`);
+      let res;
+      try {
+        res = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) });
+      } catch (e) {
+        if (e.name === 'TimeoutError') throw new Error('O Google não respondeu a tempo. Tente novamente.');
+        throw e;
+      }
+      if (res.ok) return res.json();
+      // 429: o Google recusou sem processar (seguro repetir). Erros 5xx só são repetidos em leituras,
+      // para não duplicar linhas gravadas.
+      const podeRepetir = res.status === 429 || (method === 'GET' && res.status >= 500);
+      if (podeRepetir && tentativa < ESPERAS_REPETICAO_MS.length) {
+        await new Promise((r) => setTimeout(r, ESPERAS_REPETICAO_MS[tentativa]));
+        continue;
+      }
       const errText = await res.text();
-      throw new Error(`Google API error (${res.status}): ${errText}`);
+      console.error(`Google API ${method} ${res.status}: ${errText}`);
+      throw new Error(descreverErroGoogle(res.status, errText));
     }
-    return res.json();
   }
 
   async function getSheetMap(spreadsheetId, forceRefresh = false) {
@@ -146,16 +203,24 @@ export function createGoogleSheetsStore(env) {
   async function ensureSheet(spreadsheetId, title, headersRow) {
     let map = await getSheetMap(spreadsheetId);
     if (map[title] !== undefined) return map[title];
-    const created = await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requests: [{ addSheet: { properties: { title } } }]
-        })
-      }
-    );
+    let created;
+    try {
+      created = await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title } } }]
+          })
+        }
+      );
+    } catch (e) {
+      // Outra requisição pode ter criado a aba ao mesmo tempo
+      map = await getSheetMap(spreadsheetId, true);
+      if (map[title] !== undefined) return map[title];
+      throw e;
+    }
     const newId = created.replies?.[0]?.addSheet?.properties?.sheetId;
     map = await getSheetMap(spreadsheetId, true);
     if (headersRow && headersRow.length > 0) {
@@ -430,15 +495,15 @@ export function createGoogleSheetsStore(env) {
 
   async function getTotvsProcessRows() {
     if (!totvsSheetId) return null;
-    return readRange(totvsSheetId, 'TODO PROCESSO!A1:AA');
+    return readRange(totvsSheetId, "'TODO PROCESSO'!A1:AA");
   }
 
   async function getOrCreateDriveFolderId() {
-    if (env.DRIVE_NF_FOLDER_ID) return String(env.DRIVE_NF_FOLDER_ID).trim();
+    if (env.DRIVE_NF_FOLDER_ID) return extrairId(env.DRIVE_NF_FOLDER_ID);
     const q = encodeURIComponent(
       "name = 'ERP_Compras_Notas_Fiscais' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
     );
-    const search = await googleFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+    const search = await googleFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true`);
     if (search.files && search.files.length > 0) {
       return search.files[0].id;
     }
@@ -472,19 +537,21 @@ export function createGoogleSheetsStore(env) {
 
     const token = await getAccessToken();
     const res = await fetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink&supportsAllDrives=true',
       {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': `multipart/related; boundary=${boundary}`
         },
-        body: bodyBytes
+        body: bodyBytes,
+        signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS * 3)
       }
     );
     if (!res.ok) {
       const txt = await res.text();
-      throw new Error(`Google Drive upload error (${res.status}): ${txt}`);
+      console.error(`Google Drive upload ${res.status}: ${txt}`);
+      throw new Error(descreverErroGoogle(res.status, txt));
     }
     const uploaded = await res.json();
     const url = uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`;

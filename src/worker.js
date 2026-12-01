@@ -24,6 +24,7 @@ export default {
         }
         return Response.json({ result: out.result }, { status: out.status });
       } catch (err) {
+        console.error('RPC', pathname, err.stack || err.message);
         return Response.json({ error: err.message || 'Erro interno.' }, { status: 500 });
       }
     }

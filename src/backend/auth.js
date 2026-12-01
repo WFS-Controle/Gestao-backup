@@ -7,6 +7,11 @@ function getSessionSecret(env) {
   if (env && env.SESSION_SECRET) {
     return String(env.SESSION_SECRET);
   }
+  // Sem SESSION_SECRET, um segredo aleatório mudaria a cada instância do Worker e derrubaria
+  // as sessões. A chave da Service Account é secreta e igual em todas as instâncias.
+  if (env && env.GOOGLE_PRIVATE_KEY) {
+    return `wfs-session-v1|${String(env.GOOGLE_PRIVATE_KEY).trim()}`;
+  }
   if (!cachedFallbackSecret) {
     const fallbackSecretBytes = new Uint8Array(32);
     globalThis.crypto.getRandomValues(fallbackSecretBytes);
